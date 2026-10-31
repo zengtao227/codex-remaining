@@ -2,7 +2,7 @@
 
 ![CI](https://github.com/zengtao227/codex-remaining/actions/workflows/ci.yml/badge.svg)
 
-**Current release:** [v0.2.0 — download the universal macOS build](https://github.com/zengtao227/codex-remaining/releases/tag/v0.2.0)
+**Current release:** [v0.3.0 — download the universal macOS build](https://github.com/zengtao227/codex-remaining/releases/tag/v0.3.0)
 
 A tiny native macOS menu-bar app that keeps your Codex quota visible at a glance.
 
@@ -20,24 +20,24 @@ Codex exposes 5-hour and weekly limits, but the official TUI status line is only
 
 Codex Remaining is a menu-bar-only app. While it is running, it appears at the top of macOS; when you quit the process, the menu-bar item disappears.
 
-1. Download both files from the [v0.2.0 GitHub Release](https://github.com/zengtao227/codex-remaining/releases/tag/v0.2.0):
+1. Download both files from the [v0.3.0 GitHub Release](https://github.com/zengtao227/codex-remaining/releases/tag/v0.3.0):
 
    ```text
-   Codex-Remaining-v0.2.0-universal.zip
-   Codex-Remaining-v0.2.0-universal.zip.sha256
+   Codex-Remaining-v0.3.0-universal.zip
+   Codex-Remaining-v0.3.0-universal.zip.sha256
    ```
 
 2. Optional but recommended: verify the downloaded archive before opening it.
 
    ```bash
    cd ~/Downloads
-   shasum -a 256 -c Codex-Remaining-v0.2.0-universal.zip.sha256
+   shasum -a 256 -c Codex-Remaining-v0.3.0-universal.zip.sha256
    ```
 
    A successful verification ends with:
 
    ```text
-   Codex-Remaining-v0.2.0-universal.zip: OK
+   Codex-Remaining-v0.3.0-universal.zip: OK
    ```
 
 3. Double-click the zip, then move `Codex Remaining.app` into `/Applications`.
@@ -46,7 +46,7 @@ Codex Remaining is a menu-bar-only app. While it is running, it appears at the t
 
 ### First launch and macOS Gatekeeper
 
-The current v0.2.0 release is **ad-hoc signed and not Apple-notarized**. macOS may therefore block the first launch because it cannot verify an identified developer/notarization ticket.
+The current v0.3.0 release is **ad-hoc signed and not Apple-notarized**. macOS may therefore block the first launch because it cannot verify an identified developer/notarization ticket.
 
 Only override that warning if you downloaded the app from this repository's official GitHub Release and you trust the download. Verifying the SHA-256 checksum above provides an additional integrity check against the published release asset.
 
@@ -120,7 +120,7 @@ Thirty seconds is intentionally the default because the 5-hour limit can change 
 ## Requirements
 
 - macOS 13 or later
-- a working `codex` CLI with `app-server` and `account/rateLimits/read`
+- Codex, signed in: the ChatGPT desktop app (which bundles the CLI) or a standalone `codex` CLI with `app-server` and `account/rateLimits/read`
 - Apple Command Line Tools or Xcode only if building from source
 
 The app looks for `codex` in `CODEX_BIN`, the inherited `PATH`, common Homebrew/local install locations, and the CLI bundled in supported OpenAI desktop app locations.
@@ -150,14 +150,14 @@ The test command builds the app and runs parser/business-rule self-tests without
 V0.2.0 adds a universal `arm64 + x86_64` package for distribution:
 
 ```bash
-./scripts/package-release.sh v0.2.0
+./scripts/package-release.sh v0.3.0
 ```
 
 It produces:
 
 ```text
-dist/Codex-Remaining-v0.2.0-universal.zip
-dist/Codex-Remaining-v0.2.0-universal.zip.sha256
+dist/Codex-Remaining-v0.3.0-universal.zip
+dist/Codex-Remaining-v0.3.0-universal.zip.sha256
 ```
 
 The packaging script rejects a tag that does not match `CFBundleShortVersionString`.
@@ -166,13 +166,13 @@ A push of a matching `v*` tag triggers `.github/workflows/release.yml`, runs the
 
 ## Signing and notarization
 
-The current v0.2.0 public release is **ad-hoc signed**, not Developer ID signed or Apple-notarized. That is sufficient for development and host acceptance, but it means a freshly downloaded copy may require the one-time **Open Anyway** flow described above.
+The current v0.3.0 public release is **ad-hoc signed**, not Developer ID signed or Apple-notarized. That is sufficient for development and host acceptance, but it means a freshly downloaded copy may require the one-time **Open Anyway** flow described above.
 
 Developer ID signing/notarization is intentionally deferred. Do not disable Gatekeeper or remove quarantine attributes for this app; use macOS's per-app security exception only if you trust and have verified the official release download.
 
 ## Current scope
 
-Included in V0.2.0:
+Included in V0.3.0:
 
 - menu-bar remaining percentages for 5-hour and weekly windows
 - 20-cell detail bars and reset countdowns
@@ -198,7 +198,7 @@ The app delegates authentication to the installed Codex CLI. It never parses or 
 
 ## Project status
 
-V0.2.0 is the current stable release. Quota display, 30-second refresh, Launch at Login, universal packaging, and the GitHub Release flow are host-accepted. Developer ID signing/notarization is deferred; the current release therefore uses the documented one-time Gatekeeper exception flow. The Codex `app-server` interface remains experimental and may change in future Codex releases.
+V0.3.0 is the current stable release. Quota display, 30-second refresh, Launch at Login, universal packaging, and the GitHub Release flow are host-accepted. Developer ID signing/notarization is deferred; the current release therefore uses the documented one-time Gatekeeper exception flow. The Codex `app-server` interface remains experimental and may change in future Codex releases.
 
 ## License
 

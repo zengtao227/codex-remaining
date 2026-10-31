@@ -111,15 +111,15 @@ open "build/Codex Remaining.app"
 
 ### Release packaging
 
-`Info.plist` version for this phase is `0.2.0` (a backward-compatible feature increment from 0.1.0).
+`Info.plist` version for this phase is `0.3.0` (adds the CLI bundled in ChatGPT.app and the menu-bar reset countdown).
 
 Release packaging must produce one universal `arm64 + x86_64` app archive so users do not have to choose an architecture.
 
 Expected asset shape:
 
 ```text
-dist/Codex-Remaining-v0.2.0-universal.zip
-dist/Codex-Remaining-v0.2.0-universal.zip.sha256
+dist/Codex-Remaining-v0.3.0-universal.zip
+dist/Codex-Remaining-v0.3.0-universal.zip.sha256
 ```
 
 A tag-driven GitHub Actions workflow should:
