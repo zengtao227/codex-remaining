@@ -109,7 +109,7 @@ The child process is terminated after the response. No daemon, database, HTTP se
 ## Refresh behavior
 
 - on launch
-- every **30 seconds**
+- every **5 minutes**
 - manual **Refresh**
 - opening the menu never starts an overlapping refresh
 
@@ -176,7 +176,7 @@ Included in V0.3.0:
 
 - menu-bar remaining percentages for 5-hour and weekly windows
 - 20-cell detail bars and reset countdowns
-- 30-second refresh and manual refresh
+- 5-minute refresh and manual refresh
 - last-good values on transient failure
 - native Launch at Login control
 - universal release packaging
@@ -198,7 +198,7 @@ The app delegates authentication to the installed Codex CLI. It never parses or 
 
 ## Project status
 
-V0.3.0 is the current stable release. Quota display, 30-second refresh, Launch at Login, universal packaging, and the GitHub Release flow are host-accepted. Developer ID signing/notarization is deferred; the current release therefore uses the documented one-time Gatekeeper exception flow. The Codex `app-server` interface remains experimental and may change in future Codex releases.
+V0.3.0 is the current stable release. Quota display, 5-minute refresh, Launch at Login, universal packaging, and the GitHub Release flow are host-accepted. Developer ID signing/notarization is deferred; the current release therefore uses the documented one-time Gatekeeper exception flow. The Codex `app-server` interface remains experimental and may change in future Codex releases.
 
 ## License
 

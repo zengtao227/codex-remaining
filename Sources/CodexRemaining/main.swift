@@ -3,7 +3,9 @@ import Foundation
 import ServiceManagement
 import Darwin
 
-private let refreshInterval: TimeInterval = 30
+// 每次刷新都要启动一个完整的 codex app-server（会联网并在 ~/.codex/.tmp 留临时目录），
+// 30 秒一次时全天约 35MB/小时流量，所以放宽到 5 分钟；点开菜单时超过 5 分钟也会刷新。
+private let refreshInterval: TimeInterval = 300
 private let fetchTimeout: TimeInterval = 8
 private let fiveHourMinutes = 300
 private let weeklyMinutes = 10_080
