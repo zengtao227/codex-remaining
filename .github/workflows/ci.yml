@@ -17,3 +17,18 @@ jobs:
         run: |
           VERSION="$(plutil -extract CFBundleShortVersionString raw -o - Info.plist)"
           bash ./scripts/package-release.sh "v$VERSION"
+
+  windows-build-and-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Parser and business-rule self-tests
+        run: dotnet run --project windows/CodexRemaining.SelfTests/CodexRemaining.SelfTests.csproj -c Release
+      - name: Build Windows x64 self-contained executable
+        run: dotnet publish windows/CodexRemaining/CodexRemaining.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -o build/windows/win-x64
+      - name: Verify Windows executable exists
+        shell: pwsh
+        run: if (-not (Test-Path build/windows/win-x64/CodexRemaining.exe)) { throw 'Missing Windows executable' }

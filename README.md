@@ -4,7 +4,7 @@
 
 **Current release:** [v0.3.0 — download the universal macOS build](https://github.com/zengtao227/codex-remaining/releases/tag/v0.3.0)
 
-A tiny native macOS menu-bar app that keeps your Codex quota visible at a glance.
+A tiny native app that keeps Codex quota visible at a glance: a macOS menu-bar app and a Windows system-tray app.
 
 ```text
 ⚡ 5h 84%  W 67%
@@ -84,6 +84,24 @@ During source development:
 open "build/Codex Remaining.app"
 ```
 
+## Windows (64-bit)
+
+The Windows version uses a native Windows system-tray icon instead of a macOS-style persistent text label. Hover over the ⚡ tray icon to see 5-hour and weekly remaining percentages; click it to see 20-cell quota bars, reset countdowns, last-update status, manual **Refresh**, **Launch at Login**, and **Quit**. Windows may put the icon under the hidden-icons arrow.
+
+1. Download or build `Codex-Remaining-v0.3.0-windows-x64.zip`, unzip it into a permanent folder, and double-click `CodexRemaining.exe`. The executable is self-contained (no separate .NET installation needed).
+2. Install the Codex CLI on Windows, sign in with Codex, and ensure `codex.exe` or npm's `codex.cmd` is available on your user PATH. Alternatively, set the `CODEX_BIN` environment variable to the full executable path **before launching the app**.
+3. Optional: choose **Launch at Login** from the tray menu after moving the executable to its final location. This sets the current user's Windows startup registry entry; it is **off by default**, requires no administrator privileges, and does not install a background service.
+
+Windows 10/11 x64 is the target. The executable is not Authenticode-signed; Windows SmartScreen may show a publisher warning on first launch. Only run files you trust and verify their SHA-256 checksum. No security protections need to be disabled.
+
+From macOS or another machine with the .NET 10 SDK, build the Windows package using:
+
+```bash
+bash scripts/package-windows.sh v0.3.0
+```
+
+Outputs: `dist/Codex-Remaining-v0.3.0-windows-x64.zip` and a `.sha256` file. Windows build sources live in `windows/CodexRemaining/`; shared parser and business-rule tests in `windows/CodexRemaining.SelfTests/` run on macOS too.
+
 ## Data source and privacy
 
 Codex Remaining does not read Codex credential files, copy access tokens, scrape Codex SQLite logs, or call private ChatGPT backend endpoints.
@@ -115,7 +133,7 @@ The child process is terminated after the response. No daemon, database, HTTP se
 
 A failed refresh keeps the last successful values in memory and shows the failure in the dropdown. Before the first successful read, unavailable values are shown as `--`.
 
-Thirty seconds is intentionally the default because the 5-hour limit can change materially during heavy use. V1 host acceptance measured one short-lived app-server child per refresh at roughly one second end-to-end on one Apple Silicon Mac, 0.0% app idle CPU between refreshes, brief low-single-digit CPU during refresh, 40–55 MB RSS, and no leaked/zombie child processes during the observation window. This is one measured host, not a guarantee for every machine or future Codex CLI version.
+The 5-minute default reduces repeated short-lived app-server launches and related network activity. V1 host acceptance measured one short-lived app-server child per refresh at roughly one second end-to-end on one Apple Silicon Mac, 0.0% app idle CPU between refreshes, brief low-single-digit CPU during refresh, 40–55 MB RSS, and no leaked/zombie child processes during the observation window. This is one measured host, not a guarantee for every machine or future Codex CLI version.
 
 ## Requirements
 
