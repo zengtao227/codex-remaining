@@ -169,3 +169,12 @@ Do not split the Swift source into service/controller/repository layers until a 
 ## Compatibility risk
 
 `codex app-server` remains experimental. The proportionate compatibility strategy is tolerant decoding and graceful unavailable/error states, not a version matrix or compatibility framework.
+
+## Antigravity section (2026-11-27)
+
+The menu also shows Google Antigravity quota (Gemini weekly; Claude/GPT pool = lower of its weekly and 5-hour windows).
+
+- **All accounts**: read from the Antigravity Tools cache, `~/.antigravity_tools/accounts.json` and `accounts/<id>.json` → `quota.quota_groups[].buckets[]` by `bucket_id` (`gemini-weekly`, `3p-weekly`, `3p-5h`). Only the quota object is used; token fields in those files are never read into the model. Freshness follows Antigravity Tools' own refresh interval and is shown per account.
+- **CLI account, live**: `~/.local/bin/agy --log-file /dev/null -p /usage` (tab-separated lines; does not use quota; ~8 s). `--log-file /dev/null` stops each run leaving a ~16 KB log. Its account is `~/.gemini/google_accounts.json` → `active` (e-mail only).
+- **Desktop account**: `~/Library/Application Support/Antigravity/app_storage.json` flat key `agy.onboarding.lastLoginUsername` — the last sign-in, not proven to be the current one.
+- Status bar: `AG G <gemini> C <claude/gpt>` for the desktop account, else the CLI's. Antigravity refresh runs separately from the Codex refresh, so a slow or missing `agy` never delays Codex numbers. Missing sources simply show fewer rows or `--`.

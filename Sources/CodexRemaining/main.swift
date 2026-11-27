@@ -335,6 +335,167 @@ private func percentText(_ window: UsageWindow?) -> String {
     return "\(window.remainingPercent)%"
 }
 
+// MARK: - Antigravity
+
+// Antigravity has no app-server like Codex. Every account's quota comes from the
+// Antigravity Tools cache (that app polls each account itself); the CLI's own account is
+// then corrected live with `agy -p /usage`. Nothing here reads or sends credentials.
+private let agyTimeout: TimeInterval = 30
+private let agBucketGemini = "gemini-weekly"
+private let agBucketThirdWeekly = "3p-weekly"
+private let agBucketThirdFiveHour = "3p-5h"
+
+private struct AGAccount: Equatable {
+    let email: String
+    var buckets: [String: UsageWindow] = [:]
+    var updatedAt: Date?
+    var isDesktop = false
+    var isCLI = false
+}
+
+private func agDate(_ text: String?) -> Date? {
+    guard let text, let date = ISO8601DateFormatter().date(from: text) else { return nil }
+    // `agy /usage` reports an unused window as 1970-01-01.
+    return date.timeIntervalSince1970 > 86_400 ? date : nil
+}
+
+private func agPercent(fraction: Double) -> Int {
+    max(0, min(100, Int((fraction * 100).rounded())))
+}
+
+// Antigravity Tools account file: quota.quota_groups[].buckets[] keyed by stable bucket_id.
+private func parseToolsQuota(_ data: Data) -> (buckets: [String: UsageWindow], updatedAt: Date?) {
+    guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let quota = root["quota"] as? [String: Any] else { return ([:], nil) }
+    var buckets: [String: UsageWindow] = [:]
+    for group in quota["quota_groups"] as? [[String: Any]] ?? [] {
+        for bucket in group["buckets"] as? [[String: Any]] ?? [] {
+            guard let id = bucket["bucket_id"] as? String,
+                  let fraction = (bucket["remaining_fraction"] as? NSNumber)?.doubleValue else { continue }
+            buckets[id] = UsageWindow(remainingPercent: agPercent(fraction: fraction),
+                                      resetsAt: agDate(bucket["reset_time"] as? String))
+        }
+    }
+    var updatedAt: Date?
+    if let raw = (quota["last_updated"] as? NSNumber)?.doubleValue, raw > 0 {
+        updatedAt = Date(timeIntervalSince1970: raw > 1e12 ? raw / 1000 : raw)
+    }
+    return (buckets, updatedAt)
+}
+
+// `agy -p /usage` prints one tab-separated line per window: group, label, "NN%", reset time.
+private func parseAgyUsage(_ text: String) -> [String: UsageWindow] {
+    var buckets: [String: UsageWindow] = [:]
+    for line in text.split(whereSeparator: \.isNewline) {
+        let fields = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+        guard fields.count >= 4, fields[2].hasSuffix("%"),
+              let percent = Int(fields[2].dropLast().trimmingCharacters(in: .whitespaces)) else { continue }
+        let group = fields[0].lowercased(), label = fields[1].lowercased()
+        let id: String
+        if group.hasPrefix("gemini") && label.contains("weekly") {
+            id = agBucketGemini
+        } else if group.contains("claude") && label.contains("weekly") {
+            id = agBucketThirdWeekly
+        } else if group.contains("claude") && label.contains("five hour") {
+            id = agBucketThirdFiveHour
+        } else {
+            continue
+        }
+        buckets[id] = UsageWindow(remainingPercent: max(0, min(100, percent)), resetsAt: agDate(fields[3]))
+    }
+    return buckets
+}
+
+private final class AntigravityReader {
+    private let home = FileManager.default.homeDirectoryForCurrentUser
+
+    private func json(_ relativePath: String) -> [String: Any]? {
+        guard let data = try? Data(contentsOf: home.appendingPathComponent(relativePath)) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    }
+
+    func fetch() -> [AGAccount] {
+        // Only the account e-mail is read from these two files.
+        let cliEmail = json(".gemini/google_accounts.json")?["active"] as? String
+        // A flat key with dots in its name, not a nested object.
+        let desktopEmail = json("Library/Application Support/Antigravity/app_storage.json")?[
+            "agy.onboarding.lastLoginUsername"] as? String
+
+        var accounts: [AGAccount] = []
+        let list = json(".antigravity_tools/accounts.json")?["accounts"] as? [[String: Any]] ?? []
+        for entry in list where (entry["disabled"] as? Bool) != true {
+            guard let id = entry["id"] as? String, let email = entry["email"] as? String,
+                  id.range(of: #"^[A-Za-z0-9-]+$"#, options: .regularExpression) != nil else { continue }
+            var account = AGAccount(email: email)
+            if let data = try? Data(contentsOf: home.appendingPathComponent(".antigravity_tools/accounts/\(id).json")) {
+                (account.buckets, account.updatedAt) = parseToolsQuota(data)
+            }
+            accounts.append(account)
+        }
+
+        if let cliEmail, let live = runAgyUsage(), !live.isEmpty {
+            if let index = accounts.firstIndex(where: { $0.email == cliEmail }) {
+                accounts[index].buckets = live
+                accounts[index].updatedAt = Date()
+            } else {
+                accounts.append(AGAccount(email: cliEmail, buckets: live, updatedAt: Date()))
+            }
+        }
+        for index in accounts.indices {
+            accounts[index].isCLI = accounts[index].email == cliEmail
+            accounts[index].isDesktop = accounts[index].email == desktopEmail
+        }
+        return accounts
+    }
+
+    private func runAgyUsage() -> [String: UsageWindow]? {
+        let agy = home.appendingPathComponent(".local/bin/agy")
+        guard FileManager.default.isExecutableFile(atPath: agy.path) else { return nil }
+        let process = Process()
+        process.executableURL = agy
+        // --log-file keeps each 5-minute check from leaving a ~16 KB log behind.
+        process.arguments = ["--log-file", "/dev/null", "-p", "/usage"]
+        process.currentDirectoryURL = FileManager.default.temporaryDirectory
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        let done = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in done.signal() }
+        do { try process.run() } catch { return nil }
+        // The output is a few hundred bytes and fits the pipe buffer, so wait first: reading
+        // first would block forever if agy hung with stdout open.
+        if done.wait(timeout: .now() + agyTimeout) == .timedOut {
+            process.terminate()
+            return nil
+        }
+        guard process.terminationStatus == 0 else { return nil }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        return parseAgyUsage(String(decoding: data, as: UTF8.self))
+    }
+}
+
+// Claude/GPT share one pool: the usable amount is the lower of its weekly and 5-hour windows.
+private func agThirdParty(_ account: AGAccount) -> UsageWindow? {
+    let windows = [account.buckets[agBucketThirdWeekly], account.buckets[agBucketThirdFiveHour]].compactMap { $0 }
+    return windows.min { $0.remainingPercent < $1.remainingPercent }
+}
+
+// Desktop account first, then the CLI's, then the rest.
+private func agRank(_ account: AGAccount) -> Int {
+    if account.isDesktop { return 0 }
+    if account.isCLI { return 1 }
+    return 2
+}
+
+private func agAge(_ date: Date?, now: Date = Date()) -> String {
+    guard let date else { return "no data" }
+    let minutes = max(0, Int(now.timeIntervalSince(date) / 60))
+    if minutes < 1 { return "just now" }
+    if minutes < 60 { return "\(minutes)m ago" }
+    return "\(minutes / 60)h ago"
+}
+
 // MARK: - Menu bar app
 
 private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
@@ -352,6 +513,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     private let launchAtLoginItem = NSMenuItem(title: "Launch at Login", action: nil, keyEquivalent: "")
     private let loginSettingsItem = NSMenuItem(title: "Open Login Items Settings…", action: nil, keyEquivalent: "")
     private let loginNoticeItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    private let agHeaderItem = NSMenuItem(title: "Antigravity", action: nil, keyEquivalent: "")
+    private let agEndSeparator = NSMenuItem.separator()
+    private var agRows: [NSMenuItem] = []
+    private let antigravity = AntigravityReader()
+    private var agAccounts: [AGAccount] = []
+    private var agRefreshInFlight = false
 
     private var snapshot: UsageSnapshot?
     private var lastSuccessfulUpdate: Date?
@@ -469,6 +636,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         menu.addItem(updatedItem)
         menu.addItem(failureItem)
         menu.addItem(.separator())
+        agHeaderItem.isEnabled = false
+        menu.addItem(agHeaderItem)
+        menu.addItem(agEndSeparator)
         menu.addItem(refreshItem)
         menu.addItem(.separator())
         menu.addItem(launchAtLoginItem)
@@ -516,6 +686,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     }
 
     private func refresh() {
+        refreshAntigravity()
         guard !refreshInFlight else { return }
         refreshInFlight = true
         lastAttempt = Date()
@@ -534,6 +705,50 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
                     self.applyFailure(message)
                 }
             }
+        }
+    }
+
+    // Independent of the Codex refresh, so a slow or missing agy never delays Codex numbers.
+    private func refreshAntigravity() {
+        guard !agRefreshInFlight else { return }
+        agRefreshInFlight = true
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self else { return }
+            let accounts = self.antigravity.fetch()
+            DispatchQueue.main.async {
+                self.agRefreshInFlight = false
+                // Keep the last good list if every source is briefly unavailable.
+                if !accounts.isEmpty || self.agAccounts.isEmpty { self.agAccounts = accounts }
+                self.updateDisplay()
+            }
+        }
+    }
+
+    private func updateAntigravityMenu() {
+        agRows.forEach { menu.removeItem($0) }
+        var rows: [String] = []
+        let ordered = agAccounts.sorted { (agRank($0), $0.email) < (agRank($1), $1.email) }
+        for account in ordered {
+            let marks = (account.isDesktop ? "🖥 " : "") + (account.isCLI ? "⌨ " : "")
+            rows.append("\(marks)\(account.email)")
+            let gemini = percentText(account.buckets[agBucketGemini])
+            var third = percentText(agThirdParty(account))
+            if let window = agThirdParty(account), window.remainingPercent < 100, window.resetsAt != nil {
+                third += " (\(resetCountdown(window.resetsAt)))"
+            }
+            rows.append("    Gemini \(gemini) · Claude/GPT \(third) · \(agAge(account.updatedAt))")
+        }
+        if ordered.isEmpty {
+            rows.append("    No Antigravity data")
+        } else {
+            rows.append("    🖥 Desktop  ⌨ CLI / Antigravity Tools current")
+        }
+        let end = menu.index(of: agEndSeparator)
+        agRows = rows.enumerated().map { offset, title in
+            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            item.isEnabled = false
+            menu.insertItem(item, at: end + offset)
+            return item
         }
     }
 
@@ -556,7 +771,13 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         let fiveHour = snapshot?.fiveHour
         let weekly = snapshot?.weekly
 
-        statusItem.button?.title = "⚡ 5h \(percentText(fiveHour)) (\(resetCountdown(fiveHour?.resetsAt)))  W \(percentText(weekly))"
+        var title = "⚡ 5h \(percentText(fiveHour)) (\(resetCountdown(fiveHour?.resetsAt)))  W \(percentText(weekly))"
+        // The bar shows the account the Antigravity desktop app last signed in with, else the CLI's.
+        if let main = agAccounts.first(where: { $0.isDesktop }) ?? agAccounts.first(where: { $0.isCLI }) {
+            title += "  AG G \(percentText(main.buckets[agBucketGemini])) C \(percentText(agThirdParty(main)))"
+        }
+        statusItem.button?.title = title
+        updateAntigravityMenu()
 
         if let fiveHour {
             fiveHourItem.title = "5h      \(progressBar(remainingPercent: fiveHour.remainingPercent)) \(fiveHour.remainingPercent)%"
@@ -623,6 +844,26 @@ private func runSelfTests() -> Int32 {
 
         try require(progressBar(remainingPercent: 50) == "██████████░░░░░░░░░░", "50% bar should contain 10 filled cells")
         try require(progressBar(remainingPercent: 100).count == 20, "progress bar must always contain 20 cells")
+
+        let usage = "Gemini Models\tWeekly Limit Remaining\t77%\t2026-12-04T15:12:00Z\n"
+            + "Claude and GPT models\tWeekly Limit Remaining\t48%\t2026-12-04T17:02:19Z\n"
+            + "Claude and GPT models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z\n"
+            + "unrelated text line\n"
+        let live = parseAgyUsage(usage)
+        try require(live[agBucketGemini]?.remainingPercent == 77, "agy Gemini weekly should be 77%")
+        try require(live[agBucketThirdWeekly]?.remainingPercent == 48, "agy Claude/GPT weekly should be 48%")
+        try require(live[agBucketThirdFiveHour]?.resetsAt == nil, "a 1970 reset means unused, not a date")
+        try require(live.count == 3, "unrelated agy lines must be ignored")
+        let pooled = AGAccount(email: "a@example.com", buckets: live)
+        try require(agThirdParty(pooled)?.remainingPercent == 48, "Claude/GPT shows the lower of weekly and 5h")
+
+        let tools = #"{"quota":{"last_updated":1795798860,"quota_groups":[{"buckets":[{"bucket_id":"gemini-weekly","remaining_fraction":0.7662904,"reset_time":"2026-12-04T15:12:00Z"}]},{"buckets":[{"bucket_id":"3p-weekly","remaining_fraction":0.0},{"bucket_id":"3p-5h","remaining_fraction":1.2}]}]}}"#
+        let cached = parseToolsQuota(Data(tools.utf8))
+        try require(cached.buckets[agBucketGemini]?.remainingPercent == 77, "Tools fraction 0.766 should round to 77%")
+        try require(cached.buckets[agBucketThirdWeekly]?.remainingPercent == 0, "Tools 0.0 should be 0%")
+        try require(cached.buckets[agBucketThirdFiveHour]?.remainingPercent == 100, "Tools fraction must clamp to 100%")
+        try require(cached.updatedAt == Date(timeIntervalSince1970: 1_795_798_860), "seconds timestamp kept as seconds")
+        try require(parseToolsQuota(Data("{}".utf8)).buckets.isEmpty, "a file without quota yields no data")
 
         print("PASS: Codex Remaining self-tests")
         return 0
