@@ -335,6 +335,22 @@ private func percentText(_ window: UsageWindow?) -> String {
     return "\(window.remainingPercent)%"
 }
 
+private func highlightedRemainingTitle(_ title: String, base: [NSAttributedString.Key: Any] = [:], highlightFont: NSFont? = nil) -> NSAttributedString {
+    let text = NSMutableAttributedString(string: title, attributes: base)
+    let range = NSRange(location: 0, length: text.length)
+    if let pattern = try? NSRegularExpression(pattern: "(?<![0-9])[1-9][0-9]*%|│") {
+        for match in pattern.matches(in: title, range: range) {
+            if (title as NSString).substring(with: match.range) == "│" {
+                text.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: match.range)
+                continue
+            }
+            text.addAttribute(.foregroundColor, value: NSColor.systemGreen, range: match.range)
+            if let highlightFont { text.addAttribute(.font, value: highlightFont, range: match.range) }
+        }
+    }
+    return text
+}
+
 // MARK: - Antigravity
 
 // Antigravity has no app-server like Codex. Every account's quota comes from the
@@ -620,7 +636,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
             }
             loginNoticeItem.isHidden = true
         } catch {
-            loginNoticeItem.title = "⚠︎ Launch at Login: \(error.localizedDescription)"
+            setInfoTitle("⚠︎ Launch at Login: \(error.localizedDescription)", on: loginNoticeItem)
             loginNoticeItem.isHidden = false
         }
 
@@ -637,10 +653,27 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
 
     private func configureStatusItem() {
         guard let button = statusItem.button else { return }
-        button.title = "⚡ 5h --  W --"
+        button.title = "⚡ 5h –  W –"
         button.toolTip = "Codex Remaining"
         button.font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
         statusItem.menu = menu
+    }
+
+    private func setInfoTitle(_ title: String, on item: NSMenuItem, highlightRemaining: Bool = false) {
+        item.title = title
+        let label = NSTextField(labelWithString: title)
+        let font = NSFont.menuFont(ofSize: 0)
+        label.font = font
+        label.textColor = .labelColor
+        if highlightRemaining {
+            label.attributedStringValue = highlightedRemainingTitle(title, base: [.font: font, .foregroundColor: NSColor.labelColor], highlightFont: NSFont.boldSystemFont(ofSize: font.pointSize))
+        }
+        label.sizeToFit()
+        let height = max(24, ceil(label.frame.height) + 8)
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: ceil(label.frame.width) + 28, height: height))
+        label.setFrameOrigin(NSPoint(x: 14, y: (height - label.frame.height) / 2))
+        view.addSubview(label)
+        item.view = view
     }
 
     private func configureMenu() {
@@ -649,6 +682,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
 
         [titleItem, fiveHourItem, fiveHourResetItem, weeklyItem, weeklyResetItem, updatedItem, failureItem].forEach {
             $0.isEnabled = false
+            setInfoTitle($0.title, on: $0)
         }
         failureItem.isHidden = true
 
@@ -666,6 +700,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         loginSettingsItem.isHidden = true
 
         loginNoticeItem.isEnabled = false
+        setInfoTitle(loginNoticeItem.title, on: loginNoticeItem)
         loginNoticeItem.isHidden = true
 
         let quitItem = NSMenuItem(title: "Quit Codex Remaining", action: #selector(quit), keyEquivalent: "q")
@@ -684,9 +719,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         menu.addItem(failureItem)
         menu.addItem(.separator())
         agHeaderItem.isEnabled = false
+        setInfoTitle(agHeaderItem.title, on: agHeaderItem)
         menu.addItem(agHeaderItem)
         menu.addItem(agEndSeparator)
         museHeaderItem.isEnabled = false
+        setInfoTitle(museHeaderItem.title, on: museHeaderItem)
         menu.addItem(museHeaderItem)
         menu.addItem(museEndSeparator)
         menu.addItem(refreshItem)
@@ -717,7 +754,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
             launchAtLoginItem.state = .mixed
             loginSettingsItem.isHidden = false
             if !preserveError || loginNoticeItem.isHidden {
-                loginNoticeItem.title = "Login launch needs approval in System Settings"
+                setInfoTitle("Login launch needs approval in System Settings", on: loginNoticeItem)
                 loginNoticeItem.isHidden = false
             }
         case .notFound:
@@ -729,7 +766,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
             launchAtLoginItem.state = .off
             launchAtLoginItem.isEnabled = false
             if !preserveError || loginNoticeItem.isHidden {
-                loginNoticeItem.title = "Launch at Login status is unavailable"
+                setInfoTitle("Launch at Login status is unavailable", on: loginNoticeItem)
                 loginNoticeItem.isHidden = false
             }
         }
@@ -796,7 +833,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         var rows: [String] = []
         if let muse = museSnapshot {
             if let weekly = muse.weekly {
-                rows.append("    Weekly  \(100 - weekly.remainingPercent)% used · \(percentText(weekly)) left")
+                rows.append("    Weekly  \(percentText(weekly)) left")
                 if let resetsAt = weekly.resetsAt {
                     let formatter = DateFormatter()
                     formatter.setLocalizedDateFormatFromTemplate("MMMd")
@@ -817,6 +854,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         museRows = rows.enumerated().map { offset, title in
             let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
             item.isEnabled = false
+            setInfoTitle(title, on: item, highlightRemaining: title.hasPrefix("    Weekly") || title.hasPrefix("    Additional"))
             menu.insertItem(item, at: end + offset)
             return item
         }
@@ -845,6 +883,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         agRows = rows.enumerated().map { offset, title in
             let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
             item.isEnabled = false
+            setInfoTitle(title, on: item, highlightRemaining: title.hasPrefix("    Gemini "))
             menu.insertItem(item, at: end + offset)
             return item
         }
@@ -860,7 +899,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
 
     private func applyFailure(_ message: String) {
         refreshInFlight = false
-        failureItem.title = "⚠︎ \(message)"
+        setInfoTitle("⚠︎ \(message)", on: failureItem)
         failureItem.isHidden = false
         updateDisplay()
     }
@@ -872,38 +911,41 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         var title = "⚡ 5h \(percentText(fiveHour)) (\(resetCountdown(fiveHour?.resetsAt)))  W \(percentText(weekly))"
         // The bar shows the account the Antigravity desktop app last signed in with, else the CLI's.
         if let main = agAccounts.first(where: { $0.isDesktop }) ?? agAccounts.first(where: { $0.isCLI }) {
-            title += "  AG G \(percentText(main.buckets[agBucketGemini])) C \(percentText(agThirdParty(main)))"
+            title += "  │  AG G \(percentText(main.buckets[agBucketGemini])) C \(percentText(agThirdParty(main)))"
         }
         if let museWeekly = museSnapshot?.weekly {
-            title += "  M \(100 - museWeekly.remainingPercent)%"
+            title += "  │  M \(percentText(museWeekly))"
         }
-        statusItem.button?.title = title
+        if let button = statusItem.button {
+            let font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+            button.attributedTitle = highlightedRemainingTitle(title.replacingOccurrences(of: "--", with: "–"), base: [.font: font])
+        }
         updateAntigravityMenu()
         updateMuseMenu()
 
         if let fiveHour {
-            fiveHourItem.title = "5h      \(progressBar(remainingPercent: fiveHour.remainingPercent)) \(fiveHour.remainingPercent)%"
-            fiveHourResetItem.title = "        \(resetCountdown(fiveHour.resetsAt))"
+            setInfoTitle("5h      \(progressBar(remainingPercent: fiveHour.remainingPercent)) \(fiveHour.remainingPercent)%", on: fiveHourItem, highlightRemaining: true)
+            setInfoTitle("        \(resetCountdown(fiveHour.resetsAt))", on: fiveHourResetItem)
         } else {
-            fiveHourItem.title = "5h      --"
-            fiveHourResetItem.title = "        reset unavailable"
+            setInfoTitle("5h      --", on: fiveHourItem)
+            setInfoTitle("        reset unavailable", on: fiveHourResetItem)
         }
 
         if let weekly {
-            weeklyItem.title = "Weekly  \(progressBar(remainingPercent: weekly.remainingPercent)) \(weekly.remainingPercent)%"
-            weeklyResetItem.title = "        \(resetCountdown(weekly.resetsAt))"
+            setInfoTitle("Weekly  \(progressBar(remainingPercent: weekly.remainingPercent)) \(weekly.remainingPercent)%", on: weeklyItem, highlightRemaining: true)
+            setInfoTitle("        \(resetCountdown(weekly.resetsAt))", on: weeklyResetItem)
         } else {
-            weeklyItem.title = "Weekly  --"
-            weeklyResetItem.title = "        reset unavailable"
+            setInfoTitle("Weekly  --", on: weeklyItem)
+            setInfoTitle("        reset unavailable", on: weeklyResetItem)
         }
 
         if let lastSuccessfulUpdate {
             let formatter = DateFormatter()
             formatter.dateStyle = .none
             formatter.timeStyle = .medium
-            updatedItem.title = "Last updated \(formatter.string(from: lastSuccessfulUpdate))"
+            setInfoTitle("Last updated \(formatter.string(from: lastSuccessfulUpdate))", on: updatedItem)
         } else {
-            updatedItem.title = "Last updated --"
+            setInfoTitle("Last updated --", on: updatedItem)
         }
     }
 }
@@ -970,11 +1012,26 @@ private func runSelfTests() -> Int32 {
         let museJSON = #"{"weekly_used_percent":7,"weekly_resets_at":"2026-12-09T17:24:00Z","additional_remaining_percent":100,"additional_tokens_left":"1B","updated_at":"2026-12-02T18:41:00Z"}"#
         let muse = parseMuseUsage(Data(museJSON.utf8))
         try require(muse?.weekly?.remainingPercent == 93, "Muse weekly should have 93% remaining after using 7%")
+        try require(percentText(muse?.weekly) == "93%", "Muse display must use remaining, not used percent")
         try require(muse?.weekly?.resetsAt == Date(timeIntervalSince1970: 1_796_837_040), "Muse weekly reset should be Dec 9 17:24 UTC")
         try require(muse?.additionalRemainingPercent == 100, "Muse additional remaining should be 100%")
         try require(muse?.additionalTokensLeft == "1B", "Muse additional balance should show 1B")
         try require(parseMuseUsage(Data(#"{"weekly_remaining_percent":93}"#.utf8))?.weekly?.remainingPercent == 93, "Muse should accept remaining-only files")
         try require(parseMuseUsage(Data("{}".utf8))?.weekly == nil, "an empty Muse file yields no weekly window")
+
+        let colored = highlightedRemainingTitle("5h 0% W 100%  │  AG G 1% C –  │  M 93%")
+        let sample = colored.string as NSString
+        for value in ["100%", "1%", "93%"] {
+            let r = sample.range(of: value)
+            try require(colored.attribute(.foregroundColor, at: r.location, effectiveRange: nil) as? NSColor == .systemGreen, "Positive remaining percent must be green")
+        }
+        for value in ["0%", "–", "5h"] {
+            let r = sample.range(of: value)
+            try require(colored.attribute(.foregroundColor, at: r.location, effectiveRange: nil) == nil, "Zero, unavailable and labels must retain default color")
+        }
+
+        let separator = sample.range(of: "│")
+        try require(colored.attribute(.foregroundColor, at: separator.location, effectiveRange: nil) as? NSColor == .secondaryLabelColor, "Service separator must use muted color")
 
         print("PASS: Codex Remaining self-tests")
         return 0
