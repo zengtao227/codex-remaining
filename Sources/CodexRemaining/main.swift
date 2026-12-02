@@ -496,6 +496,47 @@ private func agAge(_ date: Date?, now: Date = Date()) -> String {
     return "\(minutes / 60)h ago"
 }
 
+// MARK: - Muse
+
+// Muse quota lives in Muse cloud, not on this Mac. The Muse agent writes
+// ~/.muse-usage.json on this Mac; this app only reads that file, never credentials.
+private struct MuseSnapshot: Equatable {
+    let weekly: UsageWindow?
+    let additionalRemainingPercent: Int?
+    let additionalTokensLeft: String?
+    let updatedAt: Date?
+}
+
+private func parseMuseUsage(_ data: Data) -> MuseSnapshot? {
+    guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+    let formatter = ISO8601DateFormatter()
+    let weeklyUsed = (root["weekly_used_percent"] as? NSNumber)?.doubleValue
+    let reportedRemaining = (root["weekly_remaining_percent"] as? NSNumber)?.intValue
+    let weeklyRemaining = weeklyUsed.map(clampRemaining(from:)) ?? reportedRemaining
+    let resetsAt = (root["weekly_resets_at"] as? String).flatMap { formatter.date(from: $0) }
+    let weekly: UsageWindow? = weeklyRemaining.map {
+        UsageWindow(remainingPercent: max(0, min(100, $0)), resetsAt: resetsAt)
+    }
+    let additionalRemaining = (root["additional_remaining_percent"] as? NSNumber)?.intValue
+    let additionalLeft = root["additional_tokens_left"] as? String
+    let updatedAt = (root["updated_at"] as? String).flatMap { formatter.date(from: $0) }
+    return MuseSnapshot(weekly: weekly, additionalRemainingPercent: additionalRemaining, additionalTokensLeft: additionalLeft, updatedAt: updatedAt)
+}
+
+private final class MuseReader {
+    private let file = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".muse-usage.json")
+    func fetch() -> MuseSnapshot? {
+        guard let data = try? Data(contentsOf: file) else { return nil }
+        var snapshot = parseMuseUsage(data)
+        if snapshot?.updatedAt == nil,
+           let attrs = try? FileManager.default.attributesOfItem(atPath: file.path),
+           let mtime = attrs[.modificationDate] as? Date {
+            snapshot = snapshot.map { MuseSnapshot(weekly: $0.weekly, additionalRemainingPercent: $0.additionalRemainingPercent, additionalTokensLeft: $0.additionalTokensLeft, updatedAt: mtime) }
+        }
+        return snapshot
+    }
+}
+
 // MARK: - Menu bar app
 
 private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
@@ -519,6 +560,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     private let antigravity = AntigravityReader()
     private var agAccounts: [AGAccount] = []
     private var agRefreshInFlight = false
+    private let museHeaderItem = NSMenuItem(title: "Muse", action: nil, keyEquivalent: "")
+    private let museEndSeparator = NSMenuItem.separator()
+    private var museRows: [NSMenuItem] = []
+    private let museReader = MuseReader()
+    private var museSnapshot: MuseSnapshot?
+    private var museRefreshInFlight = false
 
     private var snapshot: UsageSnapshot?
     private var lastSuccessfulUpdate: Date?
@@ -639,6 +686,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         agHeaderItem.isEnabled = false
         menu.addItem(agHeaderItem)
         menu.addItem(agEndSeparator)
+        museHeaderItem.isEnabled = false
+        menu.addItem(museHeaderItem)
+        menu.addItem(museEndSeparator)
         menu.addItem(refreshItem)
         menu.addItem(.separator())
         menu.addItem(launchAtLoginItem)
@@ -687,6 +737,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
 
     private func refresh() {
         refreshAntigravity()
+        refreshMuse()
         guard !refreshInFlight else { return }
         refreshInFlight = true
         lastAttempt = Date()
@@ -721,6 +772,53 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
                 if !accounts.isEmpty || self.agAccounts.isEmpty { self.agAccounts = accounts }
                 self.updateDisplay()
             }
+        }
+    }
+
+    // Muse reads only ~/.muse-usage.json, written by the Muse agent. Independent
+    // of the Codex refresh, so a missing file never delays Codex numbers.
+    private func refreshMuse() {
+        guard !museRefreshInFlight else { return }
+        museRefreshInFlight = true
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self else { return }
+            let snapshot = self.museReader.fetch()
+            DispatchQueue.main.async {
+                self.museRefreshInFlight = false
+                if let snapshot { self.museSnapshot = snapshot }
+                self.updateDisplay()
+            }
+        }
+    }
+
+    private func updateMuseMenu() {
+        museRows.forEach { menu.removeItem($0) }
+        var rows: [String] = []
+        if let muse = museSnapshot {
+            if let weekly = muse.weekly {
+                rows.append("    Weekly  \(100 - weekly.remainingPercent)% used · \(percentText(weekly)) left")
+                if let resetsAt = weekly.resetsAt {
+                    let formatter = DateFormatter()
+                    formatter.setLocalizedDateFormatFromTemplate("MMMd")
+                    rows.append("    Resets \(formatter.string(from: resetsAt))")
+                }
+            } else {
+                rows.append("    Weekly  --")
+            }
+            if let extra = muse.additionalRemainingPercent {
+                let left = muse.additionalTokensLeft ?? ""
+                rows.append("    Additional \(extra)% left" + (left.isEmpty ? "" : " (\(left))"))
+            }
+            rows.append("    Updated \(agAge(muse.updatedAt))")
+        } else {
+            rows.append("    Weekly  --")
+        }
+        let end = menu.index(of: museEndSeparator)
+        museRows = rows.enumerated().map { offset, title in
+            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            item.isEnabled = false
+            menu.insertItem(item, at: end + offset)
+            return item
         }
     }
 
@@ -776,8 +874,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         if let main = agAccounts.first(where: { $0.isDesktop }) ?? agAccounts.first(where: { $0.isCLI }) {
             title += "  AG G \(percentText(main.buckets[agBucketGemini])) C \(percentText(agThirdParty(main)))"
         }
+        if let museWeekly = museSnapshot?.weekly {
+            title += "  M \(100 - museWeekly.remainingPercent)%"
+        }
         statusItem.button?.title = title
         updateAntigravityMenu()
+        updateMuseMenu()
 
         if let fiveHour {
             fiveHourItem.title = "5h      \(progressBar(remainingPercent: fiveHour.remainingPercent)) \(fiveHour.remainingPercent)%"
@@ -864,6 +966,15 @@ private func runSelfTests() -> Int32 {
         try require(cached.buckets[agBucketThirdFiveHour]?.remainingPercent == 100, "Tools fraction must clamp to 100%")
         try require(cached.updatedAt == Date(timeIntervalSince1970: 1_795_798_860), "seconds timestamp kept as seconds")
         try require(parseToolsQuota(Data("{}".utf8)).buckets.isEmpty, "a file without quota yields no data")
+
+        let museJSON = #"{"weekly_used_percent":7,"weekly_resets_at":"2026-12-09T17:24:00Z","additional_remaining_percent":100,"additional_tokens_left":"1B","updated_at":"2026-12-02T18:41:00Z"}"#
+        let muse = parseMuseUsage(Data(museJSON.utf8))
+        try require(muse?.weekly?.remainingPercent == 93, "Muse weekly should have 93% remaining after using 7%")
+        try require(muse?.weekly?.resetsAt == Date(timeIntervalSince1970: 1_796_837_040), "Muse weekly reset should be Dec 9 17:24 UTC")
+        try require(muse?.additionalRemainingPercent == 100, "Muse additional remaining should be 100%")
+        try require(muse?.additionalTokensLeft == "1B", "Muse additional balance should show 1B")
+        try require(parseMuseUsage(Data(#"{"weekly_remaining_percent":93}"#.utf8))?.weekly?.remainingPercent == 93, "Muse should accept remaining-only files")
+        try require(parseMuseUsage(Data("{}".utf8))?.weekly == nil, "an empty Muse file yields no weekly window")
 
         print("PASS: Codex Remaining self-tests")
         return 0
