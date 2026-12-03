@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import ServiceManagement
+import WebKit
 import Darwin
 
 // 每次刷新都要启动一个完整的 codex app-server（会联网并在 ~/.codex/.tmp 留临时目录），
@@ -514,13 +515,12 @@ private func agAge(_ date: Date?, now: Date = Date()) -> String {
 
 // MARK: - Muse
 
-// Muse quota lives in Muse cloud, not on this Mac. The Muse agent writes
-// ~/.muse-usage.json on this Mac; this app only reads that file, never credentials.
 private struct MuseSnapshot: Equatable {
     let weekly: UsageWindow?
     let additionalRemainingPercent: Int?
     let additionalTokensLeft: String?
     let updatedAt: Date?
+    var weeklyResetLabel: String? = nil
 }
 
 private func parseMuseUsage(_ data: Data) -> MuseSnapshot? {
@@ -553,6 +553,150 @@ private final class MuseReader {
     }
 }
 
+private func parseMuseWebUsage(_ text: String, updatedAt: Date = Date()) -> MuseSnapshot? {
+    guard let weekly = text.firstMatch(of: #/^(Weekly limit resets on [^\r\n]+)\r?\n(\d{1,3})% used\b/#),
+          let used = Double(weekly.2), (0...100).contains(used) else { return nil }
+    let additional = text.firstMatch(of: #/\nAdditional tokens\n(\d{1,3})% used(?: \(([^)\r\n]+) tokens left\))?/#)
+    let additionalUsed = additional.flatMap { Double($0.1) }.flatMap { (0...100).contains($0) ? $0 : nil }
+    return MuseSnapshot(
+        weekly: UsageWindow(remainingPercent: clampRemaining(from: used), resetsAt: nil),
+        additionalRemainingPercent: additionalUsed.map(clampRemaining(from:)),
+        additionalTokensLeft: additional?.2.map(String.init),
+        updatedAt: updatedAt,
+        weeklyResetLabel: String(weekly.1)
+    )
+}
+
+@MainActor
+private final class MuseWebReader: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate {
+    private let homeURL = URL(string: "https://muse.ai/")!
+    private var signInWindow: NSWindow?
+    private var signInClosed: (() -> Void)?
+
+    private func makeWebView() -> WKWebView {
+        // WebKit keeps the Muse session in this app's own website data store.
+        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 960, height: 700))
+        view.navigationDelegate = self
+        return view
+    }
+
+    func showSignIn(onClose: @escaping () -> Void) {
+        if let signInWindow {
+            signInWindow.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        let view = makeWebView()
+        view.uiDelegate = self
+        let window = NSWindow(contentRect: view.frame, styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        window.title = "Connect Muse — Sign in, then close this window"
+        window.contentView = view
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+        signInWindow = window
+        signInClosed = onClose
+        view.load(URLRequest(url: homeURL))
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        signInWindow = nil
+        let onClose = signInClosed
+        signInClosed = nil
+        onClose?()
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+        guard let url = action.request.url, url.scheme == "https", let host = url.host else { return .cancel }
+        if action.targetFrame?.isMainFrame == false { return .allow }
+        if host == homeURL.host { return .allow }
+        // Authentication redirects stay in the explicit sign-in window.
+        guard webView === signInWindow?.contentView else { return .cancel }
+        let signInDomains = ["muse.ai", "meta.com", "facebook.com", "instagram.com"]
+        return signInDomains.contains { host == $0 || host.hasSuffix("." + $0) } ? .allow : .cancel
+    }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if action.targetFrame == nil { webView.load(action.request) }
+        return nil
+    }
+
+    func fetch() async -> MuseSnapshot? {
+        let view = makeWebView()
+        // Muse leaves its app unrendered while document.visibilityState is hidden.
+        let window = NSWindow(contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.contentView = view
+        window.orderBack(nil)
+        defer {
+            view.stopLoading()
+            window.orderOut(nil)
+        }
+        view.load(URLRequest(url: homeURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15))
+        // Settings' usage data arrives after the page and dialog have loaded.
+        for _ in 0..<30 {
+            try? await Task.sleep(for: .milliseconds(500))
+            guard view.url?.host == homeURL.host else { continue }
+            let result = try? await view.evaluateJavaScript(Self.readUsage, in: nil, contentWorld: .defaultClient)
+            guard let text = result as? String else { continue }
+            if text.isEmpty { return nil } // The sign-in screen is visible.
+            if let snapshot = parseMuseWebUsage(text) { return snapshot }
+        }
+        return nil
+    }
+
+    private static let readUsage = #"""
+        (() => {
+            if (location.origin !== "https://muse.ai") return null;
+            const headings = [...document.querySelectorAll("h1, h2, h3, h4, [role=heading]")];
+            const visible = node => node.getClientRects().length;
+            const heading = name => headings.find(node => node.textContent.trim() === name && visible(node));
+            const settings = heading("Settings")?.closest("[role=dialog]");
+            const usage = headings.find(node => node.textContent.trim() === "Usage" && settings?.contains(node) && visible(node));
+            if (usage) {
+                let weeklyOnly = null;
+                for (let section = usage.parentElement; section && section !== document.body; section = section.parentElement) {
+                    const text = section.innerText || "";
+                    const weekly = text.match(/^Weekly limit resets on [^\r\n]+\r?\n\s*(\d{1,3}% used)\b/m);
+                    if (!weekly) continue;
+                    weeklyOnly = weekly[0].replace(/\r?\n\s*/, "\n");
+                    const additional = text.match(/^Additional tokens\r?\n(?:Never expires\r?\n)?\s*\d{1,3}% used(?: \([^)]+\))?/m);
+                    if (additional) {
+                        return weeklyOnly + "\n" + additional[0].replace(/\r?\n(?:Never expires\r?\n)?\s*/, "\n");
+                    }
+                    if (section === settings) break;
+                }
+                return weeklyOnly;
+            }
+            if (heading("Log in or create an account")) return "";
+            if (settings || !document.body?.innerText.trim()) return null;
+            const menuItems = [...document.querySelectorAll("[role=menu] [role=menuitem]")];
+            const item = menuItems.find(node => visible(node) &&
+                node.innerText.split(/\r?\n/).some(line => line.trim() === "Settings"));
+            if (item) {
+                item.click();
+                return null;
+            }
+            const buttons = [...document.querySelectorAll("button, [role=button]")];
+            const label = node => (node.getAttribute("aria-label") || node.innerText || node.title || "").trim();
+            const findButton = name => buttons.find(node => label(node) === name && visible(node));
+            const button = findButton("Settings") ?? findButton("Menu");
+            if (!button || button.getAttribute("aria-expanded") === "true") return null;
+            if (button.getAttribute("aria-haspopup") === "menu") {
+                button.focus();
+                button.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter", code: "Enter" }));
+            } else {
+                button.click();
+            }
+            return null;
+        })()
+        """#
+}
+
 // MARK: - Menu bar app
 
 private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
@@ -577,11 +721,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     private var agAccounts: [AGAccount] = []
     private var agRefreshInFlight = false
     private let museHeaderItem = NSMenuItem(title: "Muse", action: nil, keyEquivalent: "")
-    private let museEndSeparator = NSMenuItem.separator()
     private var museRows: [NSMenuItem] = []
     private let museReader = MuseReader()
+    @MainActor private lazy var museWebReader = MuseWebReader()
+    private let museConnectItem = NSMenuItem(title: "Connect Muse…", action: nil, keyEquivalent: "")
+    private let museConnectedKey = "museWebConnected"
     private var museSnapshot: MuseSnapshot?
     private var museRefreshInFlight = false
+    private var museLiveUnavailable = false
 
     private var snapshot: UsageSnapshot?
     private var lastSuccessfulUpdate: Date?
@@ -620,6 +767,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
 
     @objc private func refreshFromMenu() {
         refresh()
+    }
+
+    @MainActor @objc private func connectMuse() {
+        museWebReader.showSignIn { [weak self] in
+            self?.refreshMuse(afterSignIn: true)
+        }
     }
 
     @objc private func toggleLaunchAtLogin() {
@@ -724,8 +877,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         menu.addItem(agEndSeparator)
         museHeaderItem.isEnabled = false
         setInfoTitle(museHeaderItem.title, on: museHeaderItem)
+        museConnectItem.action = #selector(connectMuse)
+        museConnectItem.target = self
+        museConnectItem.isEnabled = true
         menu.addItem(museHeaderItem)
-        menu.addItem(museEndSeparator)
+        menu.addItem(museConnectItem)
+        menu.addItem(.separator())
         menu.addItem(refreshItem)
         menu.addItem(.separator())
         menu.addItem(launchAtLoginItem)
@@ -812,17 +969,26 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         }
     }
 
-    // Muse reads only ~/.muse-usage.json, written by the Muse agent. Independent
-    // of the Codex refresh, so a missing file never delays Codex numbers.
-    private func refreshMuse() {
+    private func refreshMuse(afterSignIn: Bool = false) {
         guard !museRefreshInFlight else { return }
         museRefreshInFlight = true
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let self else { return }
-            let snapshot = self.museReader.fetch()
-            DispatchQueue.main.async {
-                self.museRefreshInFlight = false
-                if let snapshot { self.museSnapshot = snapshot }
+            let cached = self.museReader.fetch()
+            Task { @MainActor in
+                defer { self.museRefreshInFlight = false }
+                if let cached, cached.weekly != nil || cached.additionalRemainingPercent != nil,
+                   (cached.updatedAt ?? .distantPast) >= (self.museSnapshot?.updatedAt ?? .distantPast) {
+                    self.museSnapshot = cached
+                }
+                self.updateDisplay()
+                guard afterSignIn || UserDefaults.standard.bool(forKey: self.museConnectedKey) else { return }
+                let live = await self.museWebReader.fetch()
+                self.museLiveUnavailable = live == nil
+                if let live {
+                    self.museSnapshot = live
+                    UserDefaults.standard.set(true, forKey: self.museConnectedKey)
+                }
                 self.updateDisplay()
             }
         }
@@ -834,7 +1000,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         if let muse = museSnapshot {
             if let weekly = muse.weekly {
                 rows.append("    Weekly  \(percentText(weekly)) left")
-                if let resetsAt = weekly.resetsAt {
+                if let resetLabel = muse.weeklyResetLabel {
+                    rows.append("    \(resetLabel)")
+                } else if let resetsAt = weekly.resetsAt {
                     let formatter = DateFormatter()
                     formatter.setLocalizedDateFormatFromTemplate("MMMd")
                     rows.append("    Resets \(formatter.string(from: resetsAt))")
@@ -846,11 +1014,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
                 let left = muse.additionalTokensLeft ?? ""
                 rows.append("    Additional \(extra)% left" + (left.isEmpty ? "" : " (\(left))"))
             }
-            rows.append("    Updated \(agAge(muse.updatedAt))")
+            let source = muse.weeklyResetLabel == nil ? "File snapshot" : "Muse website"
+            rows.append("    \(source) · \(agAge(muse.updatedAt))")
         } else {
             rows.append("    Weekly  --")
         }
-        let end = menu.index(of: museEndSeparator)
+        if museLiveUnavailable { rows.append("    Muse live refresh unavailable") }
+        museConnectItem.isHidden = UserDefaults.standard.bool(forKey: museConnectedKey) && !museLiveUnavailable
+        let end = menu.index(of: museConnectItem)
         museRows = rows.enumerated().map { offset, title in
             let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
             item.isEnabled = false
@@ -1018,6 +1189,14 @@ private func runSelfTests() -> Int32 {
         try require(muse?.additionalTokensLeft == "1B", "Muse additional balance should show 1B")
         try require(parseMuseUsage(Data(#"{"weekly_remaining_percent":93}"#.utf8))?.weekly?.remainingPercent == 93, "Muse should accept remaining-only files")
         try require(parseMuseUsage(Data("{}".utf8))?.weekly == nil, "an empty Muse file yields no weekly window")
+
+        let musePage = "Weekly limit resets on 9 Dec\n14% used\nAdditional tokens\n0% used (2B tokens left)"
+        let museWebUsage = parseMuseWebUsage(musePage, updatedAt: Date(timeIntervalSince1970: 1_800_000_000))
+        try require(museWebUsage?.weekly?.remainingPercent == 86, "Muse website's used percent must be converted to remaining quota")
+        try require(museWebUsage?.weeklyResetLabel == "Weekly limit resets on 9 Dec", "Show the website's reset date")
+        try require(museWebUsage?.additionalRemainingPercent == 100 && museWebUsage?.additionalTokensLeft == "2B", "Use the website's additional balance")
+        try require(parseMuseWebUsage("Log in or create an account") == nil, "A signed-out page must not replace the last successful snapshot")
+        try require(parseMuseWebUsage("Weekly limit resets on 9 Dec\n0% used")?.additionalRemainingPercent == nil, "Missing additional tokens are unavailable")
 
         let colored = highlightedRemainingTitle("5h 0% W 100%  │  AG G 1% C –  │  M 93%")
         let sample = colored.string as NSString
