@@ -359,8 +359,6 @@ private func highlightedRemainingTitle(_ title: String, base: [NSAttributedStrin
 // then corrected live with `agy -p /usage`. Nothing here reads or sends credentials.
 private let agyTimeout: TimeInterval = 30
 private let agBucketGemini = "gemini-weekly"
-private let agBucketThirdWeekly = "3p-weekly"
-private let agBucketThirdFiveHour = "3p-5h"
 
 private struct AGAccount: Equatable {
     let email: String
@@ -408,17 +406,8 @@ private func parseAgyUsage(_ text: String) -> [String: UsageWindow] {
         guard fields.count >= 4, fields[2].hasSuffix("%"),
               let percent = Int(fields[2].dropLast().trimmingCharacters(in: .whitespaces)) else { continue }
         let group = fields[0].lowercased(), label = fields[1].lowercased()
-        let id: String
-        if group.hasPrefix("gemini") && label.contains("weekly") {
-            id = agBucketGemini
-        } else if group.contains("claude") && label.contains("weekly") {
-            id = agBucketThirdWeekly
-        } else if group.contains("claude") && label.contains("five hour") {
-            id = agBucketThirdFiveHour
-        } else {
-            continue
-        }
-        buckets[id] = UsageWindow(remainingPercent: max(0, min(100, percent)), resetsAt: agDate(fields[3]))
+        guard group.hasPrefix("gemini") && label.contains("weekly") else { continue }
+        buckets[agBucketGemini] = UsageWindow(remainingPercent: max(0, min(100, percent)), resetsAt: agDate(fields[3]))
     }
     return buckets
 }
@@ -490,12 +479,6 @@ private final class AntigravityReader {
         let data = output.fileHandleForReading.readDataToEndOfFile()
         return parseAgyUsage(String(decoding: data, as: UTF8.self))
     }
-}
-
-// Claude/GPT share one pool: the usable amount is the lower of its weekly and 5-hour windows.
-private func agThirdParty(_ account: AGAccount) -> UsageWindow? {
-    let windows = [account.buckets[agBucketThirdWeekly], account.buckets[agBucketThirdFiveHour]].compactMap { $0 }
-    return windows.min { $0.remainingPercent < $1.remainingPercent }
 }
 
 // Desktop account first, then the CLI's, then the rest.
@@ -1039,11 +1022,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
             let marks = (account.isDesktop ? "🖥 " : "") + (account.isCLI ? "⌨ " : "")
             rows.append("\(marks)\(account.email)")
             let gemini = percentText(account.buckets[agBucketGemini])
-            var third = percentText(agThirdParty(account))
-            if let window = agThirdParty(account), window.remainingPercent < 100, window.resetsAt != nil {
-                third += " (\(resetCountdown(window.resetsAt)))"
-            }
-            rows.append("    Gemini \(gemini) · Claude/GPT \(third) · \(agAge(account.updatedAt))")
+            rows.append("    Gemini \(gemini) · \(agAge(account.updatedAt))")
         }
         if ordered.isEmpty {
             rows.append("    No Antigravity data")
@@ -1082,7 +1061,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         var title = "⚡ 5h \(percentText(fiveHour)) (\(resetCountdown(fiveHour?.resetsAt)))  W \(percentText(weekly))"
         // The bar shows the account the Antigravity desktop app last signed in with, else the CLI's.
         if let main = agAccounts.first(where: { $0.isDesktop }) ?? agAccounts.first(where: { $0.isCLI }) {
-            title += "  │  AG G \(percentText(main.buckets[agBucketGemini])) C \(percentText(agThirdParty(main)))"
+            title += "  │  AG \(percentText(main.buckets[agBucketGemini]))"
         }
         if let museWeekly = museSnapshot?.weekly {
             title += "  │  M \(percentText(museWeekly))"
@@ -1162,21 +1141,17 @@ private func runSelfTests() -> Int32 {
 
         let usage = "Gemini Models\tWeekly Limit Remaining\t77%\t2026-12-04T15:12:00Z\n"
             + "Claude and GPT models\tWeekly Limit Remaining\t48%\t2026-12-04T17:02:19Z\n"
-            + "Claude and GPT models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z\n"
             + "unrelated text line\n"
         let live = parseAgyUsage(usage)
         try require(live[agBucketGemini]?.remainingPercent == 77, "agy Gemini weekly should be 77%")
-        try require(live[agBucketThirdWeekly]?.remainingPercent == 48, "agy Claude/GPT weekly should be 48%")
-        try require(live[agBucketThirdFiveHour]?.resetsAt == nil, "a 1970 reset means unused, not a date")
-        try require(live.count == 3, "unrelated agy lines must be ignored")
-        let pooled = AGAccount(email: "a@example.com", buckets: live)
-        try require(agThirdParty(pooled)?.remainingPercent == 48, "Claude/GPT shows the lower of weekly and 5h")
+        try require(live.count == 1, "only Gemini weekly agy lines should be parsed")
+        try require(agDate("1970-01-01T00:00:00Z") == nil, "a 1970 reset means unused, not a date")
 
-        let tools = #"{"quota":{"last_updated":1795798860,"quota_groups":[{"buckets":[{"bucket_id":"gemini-weekly","remaining_fraction":0.7662904,"reset_time":"2026-12-04T15:12:00Z"}]},{"buckets":[{"bucket_id":"3p-weekly","remaining_fraction":0.0},{"bucket_id":"3p-5h","remaining_fraction":1.2}]}]}}"#
+        let tools = #"{"quota":{"last_updated":1795798860,"quota_groups":[{"buckets":[{"bucket_id":"gemini-weekly","remaining_fraction":0.7662904,"reset_time":"2026-12-04T15:12:00Z"}]},{"buckets":[{"bucket_id":"extra","remaining_fraction":0.0},{"bucket_id":"clamped","remaining_fraction":1.2}]}]}}"#
         let cached = parseToolsQuota(Data(tools.utf8))
         try require(cached.buckets[agBucketGemini]?.remainingPercent == 77, "Tools fraction 0.766 should round to 77%")
-        try require(cached.buckets[agBucketThirdWeekly]?.remainingPercent == 0, "Tools 0.0 should be 0%")
-        try require(cached.buckets[agBucketThirdFiveHour]?.remainingPercent == 100, "Tools fraction must clamp to 100%")
+        try require(cached.buckets["extra"]?.remainingPercent == 0, "Tools 0.0 should be 0%")
+        try require(cached.buckets["clamped"]?.remainingPercent == 100, "Tools fraction must clamp to 100%")
         try require(cached.updatedAt == Date(timeIntervalSince1970: 1_795_798_860), "seconds timestamp kept as seconds")
         try require(parseToolsQuota(Data("{}".utf8)).buckets.isEmpty, "a file without quota yields no data")
 
@@ -1198,7 +1173,7 @@ private func runSelfTests() -> Int32 {
         try require(parseMuseWebUsage("Log in or create an account") == nil, "A signed-out page must not replace the last successful snapshot")
         try require(parseMuseWebUsage("Weekly limit resets on 9 Dec\n0% used")?.additionalRemainingPercent == nil, "Missing additional tokens are unavailable")
 
-        let colored = highlightedRemainingTitle("5h 0% W 100%  │  AG G 1% C –  │  M 93%")
+        let colored = highlightedRemainingTitle("5h 0% (–) W 100%  │  AG 1%  │  M 93%")
         let sample = colored.string as NSString
         for value in ["100%", "1%", "93%"] {
             let r = sample.range(of: value)
