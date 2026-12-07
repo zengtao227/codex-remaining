@@ -197,6 +197,37 @@ private final class JSONLineWaiter {
     }
 }
 
+private func sanitizedChildEnvironment(
+    _ environment: [String: String] = ProcessInfo.processInfo.environment,
+    fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+) -> [String: String] {
+    var cleaned = environment
+    // Apps launched from an agent terminal inherit ephemeral session proxy/cert/home vars
+    // that disappear once that session ends; strip them so background refreshes keep working.
+    if cleaned["ORCA_WORKTREE_ID"] != nil || cleaned["ORCA_WORKSPACE_ID"] != nil {
+        for key in [
+            "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+            "http_proxy", "https_proxy", "all_proxy",
+            "SSL_CERT_FILE", "CODEX_CA_CERTIFICATE",
+            "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE",
+            "NODE_EXTRA_CA_CERTS", "GIT_SSL_CAINFO",
+            "GRPC_DEFAULT_SSL_ROOTS_FILE_PATH"
+        ] {
+            cleaned.removeValue(forKey: key)
+        }
+        if cleaned["CODEX_HOME"] == cleaned["ORCA_CODEX_HOME"] {
+            cleaned.removeValue(forKey: "CODEX_HOME")
+        }
+    } else {
+        for key in ["SSL_CERT_FILE", "CODEX_CA_CERTIFICATE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE"] {
+            if let path = cleaned[key], !fileExists(path) {
+                cleaned.removeValue(forKey: key)
+            }
+        }
+    }
+    return cleaned
+}
+
 private struct CodexClient {
     func fetch() throws -> UsageSnapshot {
         guard let codexURL = findCodexExecutable() else {
@@ -210,6 +241,7 @@ private struct CodexClient {
 
         process.executableURL = codexURL
         process.arguments = ["app-server", "--stdio"]
+        process.environment = sanitizedChildEnvironment()
         process.standardInput = input
         process.standardOutput = output
         process.standardError = FileHandle(forWritingAtPath: "/dev/null")
@@ -461,6 +493,7 @@ private final class AntigravityReader {
         process.executableURL = agy
         // --log-file keeps each 5-minute check from leaving a ~16 KB log behind.
         process.arguments = ["--log-file", "/dev/null", "-p", "/usage"]
+        process.environment = sanitizedChildEnvironment()
         process.currentDirectoryURL = FileManager.default.temporaryDirectory
         let output = Pipe()
         process.standardOutput = output
@@ -797,18 +830,45 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
 
     private func setInfoTitle(_ title: String, on item: NSMenuItem, highlightRemaining: Bool = false) {
         item.title = title
-        let label = NSTextField(labelWithString: title)
         let font = NSFont.menuFont(ofSize: 0)
-        label.font = font
-        label.textColor = .labelColor
-        if highlightRemaining {
-            label.attributedStringValue = highlightedRemainingTitle(title, base: [.font: font, .foregroundColor: NSColor.labelColor], highlightFont: NSFont.boldSystemFont(ofSize: font.pointSize))
+        let maxContentWidth: CGFloat = 344
+        let applyStyle = { (label: NSTextField) in
+            label.font = font
+            label.textColor = .labelColor
+            if highlightRemaining {
+                label.attributedStringValue = highlightedRemainingTitle(
+                    title,
+                    base: [.font: font, .foregroundColor: NSColor.labelColor],
+                    highlightFont: NSFont.boldSystemFont(ofSize: font.pointSize)
+                )
+            }
         }
+
+        let label = NSTextField(labelWithString: title)
+        applyStyle(label)
         label.sizeToFit()
-        let height = max(24, ceil(label.frame.height) + 8)
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: ceil(label.frame.width) + 28, height: height))
-        label.setFrameOrigin(NSPoint(x: 14, y: (height - label.frame.height) / 2))
-        view.addSubview(label)
+
+        let renderedLabel: NSTextField
+        let labelSize: NSSize
+        let viewWidth: CGFloat
+        if ceil(label.frame.width) <= maxContentWidth {
+            renderedLabel = label
+            labelSize = label.frame.size
+            viewWidth = ceil(labelSize.width) + 28
+        } else {
+            let wrapped = NSTextField(wrappingLabelWithString: title)
+            applyStyle(wrapped)
+            wrapped.preferredMaxLayoutWidth = maxContentWidth
+            labelSize = wrapped.sizeThatFits(NSSize(width: maxContentWidth, height: .greatestFiniteMagnitude))
+            wrapped.frame = NSRect(x: 0, y: 0, width: maxContentWidth, height: ceil(labelSize.height))
+            renderedLabel = wrapped
+            viewWidth = maxContentWidth + 28
+        }
+
+        let height = max(24, ceil(labelSize.height) + 8)
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: viewWidth, height: height))
+        renderedLabel.setFrameOrigin(NSPoint(x: 14, y: (height - ceil(labelSize.height)) / 2))
+        view.addSubview(renderedLabel)
         item.view = view
     }
 
@@ -1186,6 +1246,25 @@ private func runSelfTests() -> Int32 {
 
         let separator = sample.range(of: "│")
         try require(colored.attribute(.foregroundColor, at: separator.location, effectiveRange: nil) as? NSColor == .secondaryLabelColor, "Service separator must use muted color")
+
+        let staleCertEnv = sanitizedChildEnvironment(
+            ["SSL_CERT_FILE": "/missing/cert.pem", "CODEX_CA_CERTIFICATE": "/valid/cert.pem", "HTTPS_PROXY": "http://127.0.0.1:7890"],
+            fileExists: { $0 == "/valid/cert.pem" }
+        )
+        try require(staleCertEnv["SSL_CERT_FILE"] == nil, "Missing SSL_CERT_FILE must be stripped")
+        try require(staleCertEnv["CODEX_CA_CERTIFICATE"] == "/valid/cert.pem", "Existing CA cert file must be kept")
+        try require(staleCertEnv["HTTPS_PROXY"] == "http://127.0.0.1:7890", "User proxy must be preserved outside Orca")
+
+        let orcaEnv = sanitizedChildEnvironment([
+            "ORCA_WORKTREE_ID": "abc",
+            "ORCA_CODEX_HOME": "/tmp/orca-home",
+            "CODEX_HOME": "/tmp/orca-home",
+            "HTTPS_PROXY": "http://127.0.0.1:61925",
+            "SSL_CERT_FILE": "/tmp/proxy_cert.pem",
+            "HOME": "/Users/example"
+        ])
+        try require(orcaEnv["HTTPS_PROXY"] == nil && orcaEnv["SSL_CERT_FILE"] == nil, "Ephemeral Orca proxy/cert env must be stripped")
+        try require(orcaEnv["CODEX_HOME"] == nil && orcaEnv["HOME"] == "/Users/example", "Orca CODEX_HOME must be stripped while preserving HOME")
 
         print("PASS: Codex Remaining self-tests")
         return 0
