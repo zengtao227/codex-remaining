@@ -18,7 +18,7 @@ Verified on a real Apple Silicon Mac with codex-cli 0.147.0:
 
 - native AppKit menu-bar UI works;
 - real `account/rateLimits/read` data matches the displayed 5h/weekly remaining values;
-- 30-second refresh works without overlap or leaked child processes;
+- 30-second refresh (the V1 interval; 5 minutes since 2026-11-15) works without overlap or leaked child processes;
 - one-shot app-server child lifetime is roughly one second on the measured host;
 - idle CPU is effectively zero between refreshes and RSS remained stable during the acceptance window;
 - transient failures preserve last-good values;
@@ -63,7 +63,7 @@ Null/missing values mean unavailable and render as `--`.
 
 ### Refresh lifecycle
 
-Refresh on launch, every 30 seconds, and manually. Each refresh starts one short-lived `codex app-server` child and terminates it after receiving the target JSON-RPC response. The measured V1 host behavior is good enough that there is no current requirement for a persistent app-server connection.
+Refresh on launch, every 5 minutes, and manually. Each refresh starts one short-lived `codex app-server` child and terminates it after receiving the target JSON-RPC response. The measured V1 host behavior is good enough that there is no current requirement for a persistent app-server connection.
 
 ### Last-good behavior
 
@@ -175,6 +175,17 @@ Do not split the Swift source into service/controller/repository layers until a 
 The menu also shows Google Antigravity quota (Gemini weekly only; Claude/GPT pool removed from UI after Antigravity dropped third-party quota).
 
 - **All accounts**: read from the Antigravity Tools cache, `~/.antigravity_tools/accounts.json` and `accounts/<id>.json` → `quota.quota_groups[].buckets[]` by `bucket_id` (`gemini-weekly`). Only the quota object is used; token fields in those files are never read into the model. Freshness follows Antigravity Tools' own refresh interval and is shown per account.
-- **CLI account, live**: `~/.local/bin/agy --log-file /dev/null -p /usage` (tab-separated lines; does not use quota; ~8 s). `--log-file /dev/null` stops each run leaving a ~16 KB log. Its account is `~/.gemini/google_accounts.json` → `active` (e-mail only).
+- **CLI account**: `~/.gemini/google_accounts.json` → `active` (e-mail only), used just to mark the row. The former live `agy -p /usage` call was removed on 2026-12-22: Antigravity Tools already refreshes that account every 15 minutes.
 - **Desktop account**: `~/Library/Application Support/Antigravity/app_storage.json` flat key `agy.onboarding.lastLoginUsername` — the last sign-in, not proven to be the current one.
-- Status bar: `AG <gemini>` for the desktop account, else the CLI's. Antigravity refresh runs separately from the Codex refresh, so a slow or missing `agy` never delays Codex numbers. Missing sources simply show fewer rows or `--`.
+- Status bar: `AG <gemini>` for the desktop account, else the CLI's. Missing sources simply show fewer rows or `--`. A reset time already in the past is left blank.
+
+## Muse section
+
+- Read from the Usage section of `https://muse.ai/` in an invisible WebKit page that uses this app's own website session; the user signs in once through **Connect Muse…**.
+- When the session ends, `muse.ai` redirects to `auth.muse.ai` and then Facebook (observed 2026-12-22). Background loads stop at that redirect and the menu shows `refresh failed` plus **Connect Muse…**.
+- `~/.muse-usage.json` is a fallback until a web reading succeeds. No writer for it is known on the owner's Mac; it is a candidate for removal.
+
+## Menu layout (2026-12-22)
+
+- Quota lines are one view, `QuotaRowView`: label, bar, percent, reset time or balance. Bar colour: green above 25%, orange 11–25%, red 10% and below. Menu-bar numbers are not coloured.
+- Rows are built when the menu opens, and rebuilt on new data only while it is open. The Antigravity header shows the oldest account's age.

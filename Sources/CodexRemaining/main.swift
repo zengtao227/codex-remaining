@@ -343,24 +343,16 @@ private struct CodexClient {
 
 // MARK: - Presentation helpers
 
-private func progressBar(remainingPercent: Int) -> String {
-    let clamped = max(0, min(100, remainingPercent))
-    let filled = Int((Double(clamped) / 5.0).rounded())
-    return String(repeating: "█", count: filled) + String(repeating: "░", count: 20 - filled)
-}
+// nil when unknown or already past: a stale source must not look like "resets in 0h 00m".
+private func countdown(_ date: Date?, now: Date = Date()) -> String? {
+    guard let date, date > now else { return nil }
 
-private func resetCountdown(_ date: Date?, now: Date = Date()) -> String {
-    guard let date else { return "reset unavailable" }
-
-    let totalSeconds = max(0, Int(date.timeIntervalSince(now)))
-    let totalMinutes = totalSeconds / 60
+    let totalMinutes = Int(date.timeIntervalSince(now)) / 60
     let hours = totalMinutes / 60
-    let minutes = totalMinutes % 60
-
     if hours >= 24 {
-        return "resets in \(hours / 24)d \(hours % 24)h"
+        return "\(hours / 24)d \(hours % 24)h"
     }
-    return "resets in \(hours)h \(String(format: "%02d", minutes))m"
+    return "\(hours)h \(String(format: "%02d", totalMinutes % 60))m"
 }
 
 private func percentText(_ window: UsageWindow?) -> String {
@@ -368,28 +360,115 @@ private func percentText(_ window: UsageWindow?) -> String {
     return "\(window.remainingPercent)%"
 }
 
-private func highlightedRemainingTitle(_ title: String, base: [NSAttributedString.Key: Any] = [:], highlightFont: NSFont? = nil) -> NSAttributedString {
-    let text = NSMutableAttributedString(string: title, attributes: base)
-    let range = NSRange(location: 0, length: text.length)
-    if let pattern = try? NSRegularExpression(pattern: "(?<![0-9])[1-9][0-9]*%|│") {
-        for match in pattern.matches(in: title, range: range) {
-            if (title as NSString).substring(with: match.range) == "│" {
-                text.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: match.range)
-                continue
-            }
-            text.addAttribute(.foregroundColor, value: NSColor.systemGreen, range: match.range)
-            if let highlightFont { text.addAttribute(.font, value: highlightFont, range: match.range) }
-        }
+private func quotaColor(remainingPercent: Int) -> NSColor {
+    if remainingPercent > 25 { return .systemGreen }
+    if remainingPercent > 10 { return .systemOrange }
+    return .systemRed
+}
+
+private func drawText(_ text: String, size: CGFloat, weight: NSFont.Weight = .regular, color: NSColor, in rect: NSRect, alignment: NSTextAlignment = .left) {
+    let style = NSMutableParagraphStyle()
+    style.alignment = alignment
+    style.lineBreakMode = .byTruncatingMiddle
+    let string = NSAttributedString(string: text, attributes: [
+        .font: NSFont.monospacedDigitSystemFont(ofSize: size, weight: weight),
+        .foregroundColor: color,
+        .paragraphStyle: style
+    ])
+    let height = ceil(string.size().height)
+    string.draw(with: NSRect(x: rect.minX, y: rect.midY - height / 2, width: rect.width, height: height),
+                options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+}
+
+private let menuRowWidth: CGFloat = 380
+// Lines up with standard menu items, which AppKit indents to leave room for a checkmark.
+private let menuRowInset: CGFloat = 30
+
+private final class SectionHeaderView: NSView {
+    private let title: String
+    private let status: String
+    private let isWarning: Bool
+
+    init(_ title: String, status: String, isWarning: Bool = false) {
+        self.title = title
+        self.status = status
+        self.isWarning = isWarning
+        super.init(frame: NSRect(x: 0, y: 0, width: menuRowWidth, height: 24))
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+        setAccessibilityLabel("\(title), \(status)")
     }
-    return text
+
+    required init?(coder: NSCoder) { nil }
+
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        drawText(title, size: 11, weight: .semibold, color: .secondaryLabelColor, in: NSRect(x: menuRowInset, y: 3, width: 170, height: 20))
+        drawText(status, size: 11, color: isWarning ? .systemOrange : .tertiaryLabelColor,
+                 in: NSRect(x: 200, y: 3, width: 164, height: 20), alignment: .right)
+    }
+}
+
+// One quota line: [symbols] label, bar, remaining percent, then reset time or balance.
+private final class QuotaRowView: NSView {
+    private let label: String
+    private let symbols: [String]
+    private let percent: Int?
+    private let detail: String
+
+    init(_ label: String, percent: Int?, detail: String?, symbols: [String] = [], toolTip: String? = nil) {
+        self.label = label
+        self.symbols = symbols
+        self.percent = percent
+        self.detail = detail ?? ""
+        super.init(frame: NSRect(x: 0, y: 0, width: menuRowWidth, height: 22))
+        self.toolTip = toolTip
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+        setAccessibilityLabel("\(label), \(percent.map { "\($0)% remaining" } ?? "unavailable"), \(self.detail)")
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        var x = menuRowInset
+        let symbolStyle = NSImage.SymbolConfiguration(pointSize: 10, weight: .regular)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [.secondaryLabelColor]))
+        for name in symbols {
+            guard let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(symbolStyle) else { continue }
+            image.draw(in: NSRect(x: x, y: (bounds.height - image.size.height) / 2, width: image.size.width, height: image.size.height),
+                       from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            x += image.size.width + 4
+        }
+
+        let remaining = percent ?? 0
+        let textColor: NSColor = remaining > 0 ? .labelColor : .secondaryLabelColor
+        drawText(label, size: 13, color: textColor, in: NSRect(x: x, y: 0, width: 206 - x, height: bounds.height))
+
+        let track = NSRect(x: 214, y: 8.5, width: 58, height: 5)
+        NSColor.quaternaryLabelColor.setFill()
+        NSBezierPath(roundedRect: track, xRadius: 2.5, yRadius: 2.5).fill()
+        if remaining > 0 {
+            var fill = track
+            fill.size.width = max(track.height, track.width * CGFloat(remaining) / 100)
+            quotaColor(remainingPercent: remaining).setFill()
+            NSBezierPath(roundedRect: fill, xRadius: 2.5, yRadius: 2.5).fill()
+        }
+
+        drawText(percent.map { "\($0)%" } ?? "--", size: 13, weight: .medium, color: textColor,
+                 in: NSRect(x: 274, y: 0, width: 40, height: bounds.height), alignment: .right)
+        drawText(detail, size: 11, color: .secondaryLabelColor,
+                 in: NSRect(x: 314, y: 0, width: 50, height: bounds.height), alignment: .right)
+    }
 }
 
 // MARK: - Antigravity
 
 // Antigravity has no app-server like Codex. Every account's quota comes from the
-// Antigravity Tools cache (that app polls each account itself); the CLI's own account is
-// then corrected live with `agy -p /usage`. Nothing here reads or sends credentials.
-private let agyTimeout: TimeInterval = 30
+// Antigravity Tools cache; that app polls each account itself. Nothing here reads or sends credentials.
 private let agBucketGemini = "gemini-weekly"
 
 private struct AGAccount: Equatable {
@@ -402,7 +481,7 @@ private struct AGAccount: Equatable {
 
 private func agDate(_ text: String?) -> Date? {
     guard let text, let date = ISO8601DateFormatter().date(from: text) else { return nil }
-    // `agy /usage` reports an unused window as 1970-01-01.
+    // Antigravity reports an unused window as 1970-01-01.
     return date.timeIntervalSince1970 > 86_400 ? date : nil
 }
 
@@ -428,20 +507,6 @@ private func parseToolsQuota(_ data: Data) -> (buckets: [String: UsageWindow], u
         updatedAt = Date(timeIntervalSince1970: raw > 1e12 ? raw / 1000 : raw)
     }
     return (buckets, updatedAt)
-}
-
-// `agy -p /usage` prints one tab-separated line per window: group, label, "NN%", reset time.
-private func parseAgyUsage(_ text: String) -> [String: UsageWindow] {
-    var buckets: [String: UsageWindow] = [:]
-    for line in text.split(whereSeparator: \.isNewline) {
-        let fields = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
-        guard fields.count >= 4, fields[2].hasSuffix("%"),
-              let percent = Int(fields[2].dropLast().trimmingCharacters(in: .whitespaces)) else { continue }
-        let group = fields[0].lowercased(), label = fields[1].lowercased()
-        guard group.hasPrefix("gemini") && label.contains("weekly") else { continue }
-        buckets[agBucketGemini] = UsageWindow(remainingPercent: max(0, min(100, percent)), resetsAt: agDate(fields[3]))
-    }
-    return buckets
 }
 
 private final class AntigravityReader {
@@ -471,46 +536,11 @@ private final class AntigravityReader {
             accounts.append(account)
         }
 
-        if let cliEmail, let live = runAgyUsage(), !live.isEmpty {
-            if let index = accounts.firstIndex(where: { $0.email == cliEmail }) {
-                accounts[index].buckets = live
-                accounts[index].updatedAt = Date()
-            } else {
-                accounts.append(AGAccount(email: cliEmail, buckets: live, updatedAt: Date()))
-            }
-        }
         for index in accounts.indices {
             accounts[index].isCLI = accounts[index].email == cliEmail
             accounts[index].isDesktop = accounts[index].email == desktopEmail
         }
         return accounts
-    }
-
-    private func runAgyUsage() -> [String: UsageWindow]? {
-        let agy = home.appendingPathComponent(".local/bin/agy")
-        guard FileManager.default.isExecutableFile(atPath: agy.path) else { return nil }
-        let process = Process()
-        process.executableURL = agy
-        // --log-file keeps each 5-minute check from leaving a ~16 KB log behind.
-        process.arguments = ["--log-file", "/dev/null", "-p", "/usage"]
-        process.environment = sanitizedChildEnvironment()
-        process.currentDirectoryURL = FileManager.default.temporaryDirectory
-        let output = Pipe()
-        process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
-        process.standardInput = FileHandle.nullDevice
-        let done = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in done.signal() }
-        do { try process.run() } catch { return nil }
-        // The output is a few hundred bytes and fits the pipe buffer, so wait first: reading
-        // first would block forever if agy hung with stdout open.
-        if done.wait(timeout: .now() + agyTimeout) == .timedOut {
-            process.terminate()
-            return nil
-        }
-        guard process.terminationStatus == 0 else { return nil }
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        return parseAgyUsage(String(decoding: data, as: UTF8.self))
     }
 }
 
@@ -526,7 +556,8 @@ private func agAge(_ date: Date?, now: Date = Date()) -> String {
     let minutes = max(0, Int(now.timeIntervalSince(date) / 60))
     if minutes < 1 { return "just now" }
     if minutes < 60 { return "\(minutes)m ago" }
-    return "\(minutes / 60)h ago"
+    if minutes < 2 * 1440 { return "\(minutes / 60)h ago" }
+    return "\(minutes / 1440)d ago"
 }
 
 // MARK: - Muse
@@ -536,7 +567,7 @@ private struct MuseSnapshot: Equatable {
     let additionalRemainingPercent: Int?
     let additionalTokensLeft: String?
     let updatedAt: Date?
-    var weeklyResetLabel: String? = nil
+    var weeklyResetText: String? = nil
 }
 
 private func parseMuseUsage(_ data: Data) -> MuseSnapshot? {
@@ -570,7 +601,7 @@ private final class MuseReader {
 }
 
 private func parseMuseWebUsage(_ text: String, updatedAt: Date = Date()) -> MuseSnapshot? {
-    guard let weekly = text.firstMatch(of: #/^(Weekly limit resets on [^\r\n]+)\r?\n(\d{1,3})% used\b/#),
+    guard let weekly = text.firstMatch(of: #/^Weekly limit resets on ([^\r\n]+)\r?\n(\d{1,3})% used\b/#),
           let used = Double(weekly.2), (0...100).contains(used) else { return nil }
     let additional = text.firstMatch(of: #/\nAdditional tokens\n(\d{1,3})% used(?: \(([^)\r\n]+) tokens left\))?/#)
     let additionalUsed = additional.flatMap { Double($0.1) }.flatMap { (0...100).contains($0) ? $0 : nil }
@@ -579,7 +610,7 @@ private func parseMuseWebUsage(_ text: String, updatedAt: Date = Date()) -> Muse
         additionalRemainingPercent: additionalUsed.map(clampRemaining(from:)),
         additionalTokensLeft: additional?.2.map(String.init),
         updatedAt: updatedAt,
-        weeklyResetLabel: String(weekly.1)
+        weeklyResetText: String(weekly.1)
     )
 }
 
@@ -588,6 +619,7 @@ private final class MuseWebReader: NSObject, WKNavigationDelegate, WKUIDelegate,
     private let homeURL = URL(string: "https://muse.ai/")!
     private var signInWindow: NSWindow?
     private var signInClosed: (() -> Void)?
+    private var backgroundLoadBlocked = false
 
     private func makeWebView() -> WKWebView {
         // WebKit keeps the Muse session in this app's own website data store.
@@ -629,7 +661,10 @@ private final class MuseWebReader: NSObject, WKNavigationDelegate, WKUIDelegate,
         if action.targetFrame?.isMainFrame == false { return .allow }
         if host == homeURL.host { return .allow }
         // Authentication redirects stay in the explicit sign-in window.
-        guard webView === signInWindow?.contentView else { return .cancel }
+        guard webView === signInWindow?.contentView else {
+            backgroundLoadBlocked = true
+            return .cancel
+        }
         let signInDomains = ["muse.ai", "meta.com", "facebook.com", "instagram.com"]
         return signInDomains.contains { host == $0 || host.hasSuffix("." + $0) } ? .allow : .cancel
     }
@@ -641,6 +676,7 @@ private final class MuseWebReader: NSObject, WKNavigationDelegate, WKUIDelegate,
     }
 
     func fetch() async -> MuseSnapshot? {
+        backgroundLoadBlocked = false
         let view = makeWebView()
         // Muse leaves its app unrendered while document.visibilityState is hidden.
         let window = NSWindow(contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: false)
@@ -656,6 +692,7 @@ private final class MuseWebReader: NSObject, WKNavigationDelegate, WKUIDelegate,
         // Settings' usage data arrives after the page and dialog have loaded.
         for _ in 0..<30 {
             try? await Task.sleep(for: .milliseconds(500))
+            if backgroundLoadBlocked { return nil } // Muse redirected to its sign-in: the session ended.
             guard view.url?.host == homeURL.host else { continue }
             let result = try? await view.evaluateJavaScript(Self.readUsage, in: nil, contentWorld: .defaultClient)
             guard let text = result as? String else { continue }
@@ -720,24 +757,16 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let menu = NSMenu()
 
-    private let titleItem = NSMenuItem(title: "Codex Remaining", action: nil, keyEquivalent: "")
-    private let fiveHourItem = NSMenuItem(title: "5h      --", action: nil, keyEquivalent: "")
-    private let fiveHourResetItem = NSMenuItem(title: "        reset unavailable", action: nil, keyEquivalent: "")
-    private let weeklyItem = NSMenuItem(title: "Weekly  --", action: nil, keyEquivalent: "")
-    private let weeklyResetItem = NSMenuItem(title: "        reset unavailable", action: nil, keyEquivalent: "")
-    private let updatedItem = NSMenuItem(title: "Last updated --", action: nil, keyEquivalent: "")
+    // Everything above this separator is rebuilt from the latest data; the rest is static.
+    private let quotaEndSeparator = NSMenuItem.separator()
+    private var quotaItems: [NSMenuItem] = []
+    private var menuIsOpen = false
     private let failureItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let launchAtLoginItem = NSMenuItem(title: "Launch at Login", action: nil, keyEquivalent: "")
     private let loginSettingsItem = NSMenuItem(title: "Open Login Items Settings…", action: nil, keyEquivalent: "")
     private let loginNoticeItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-    private let agHeaderItem = NSMenuItem(title: "Antigravity", action: nil, keyEquivalent: "")
-    private let agEndSeparator = NSMenuItem.separator()
-    private var agRows: [NSMenuItem] = []
     private let antigravity = AntigravityReader()
     private var agAccounts: [AGAccount] = []
-    private var agRefreshInFlight = false
-    private let museHeaderItem = NSMenuItem(title: "Muse", action: nil, keyEquivalent: "")
-    private var museRows: [NSMenuItem] = []
     private let museReader = MuseReader()
     @MainActor private lazy var museWebReader = MuseWebReader()
     private let museConnectItem = NSMenuItem(title: "Connect Muse…", action: nil, keyEquivalent: "")
@@ -756,7 +785,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         NSApp.setActivationPolicy(.accessory)
         configureStatusItem()
         configureMenu()
-        updateLaunchAtLoginMenu()
+        updateDisplay()
 
         timer = Timer.scheduledTimer(withTimeInterval: refreshInterval, repeats: true) { [weak self] _ in
             self?.refresh()
@@ -769,8 +798,18 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         timer?.invalidate()
     }
 
-    func menuWillOpen(_ menu: NSMenu) {
+    // AppKit allows changing the menu's items here, but not in menuWillOpen.
+    func menuNeedsUpdate(_ menu: NSMenu) {
         updateLaunchAtLoginMenu()
+        rebuildQuotaItems()
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        menuIsOpen = false
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        menuIsOpen = true
 
         guard let lastAttempt else {
             refresh()
@@ -822,53 +861,21 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
 
     private func configureStatusItem() {
         guard let button = statusItem.button else { return }
-        button.title = "⚡ 5h –  W –"
         button.toolTip = "Codex Remaining"
-        button.font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
         statusItem.menu = menu
     }
 
-    private func setInfoTitle(_ title: String, on item: NSMenuItem, highlightRemaining: Bool = false) {
-        item.title = title
-        let font = NSFont.menuFont(ofSize: 0)
-        let maxContentWidth: CGFloat = 344
-        let applyStyle = { (label: NSTextField) in
-            label.font = font
-            label.textColor = .labelColor
-            if highlightRemaining {
-                label.attributedStringValue = highlightedRemainingTitle(
-                    title,
-                    base: [.font: font, .foregroundColor: NSColor.labelColor],
-                    highlightFont: NSFont.boldSystemFont(ofSize: font.pointSize)
-                )
-            }
-        }
-
-        let label = NSTextField(labelWithString: title)
-        applyStyle(label)
-        label.sizeToFit()
-
-        let renderedLabel: NSTextField
-        let labelSize: NSSize
-        let viewWidth: CGFloat
-        if ceil(label.frame.width) <= maxContentWidth {
-            renderedLabel = label
-            labelSize = label.frame.size
-            viewWidth = ceil(labelSize.width) + 28
-        } else {
-            let wrapped = NSTextField(wrappingLabelWithString: title)
-            applyStyle(wrapped)
-            wrapped.preferredMaxLayoutWidth = maxContentWidth
-            labelSize = wrapped.sizeThatFits(NSSize(width: maxContentWidth, height: .greatestFiniteMagnitude))
-            wrapped.frame = NSRect(x: 0, y: 0, width: maxContentWidth, height: ceil(labelSize.height))
-            renderedLabel = wrapped
-            viewWidth = maxContentWidth + 28
-        }
-
-        let height = max(24, ceil(labelSize.height) + 8)
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: viewWidth, height: height))
-        renderedLabel.setFrameOrigin(NSPoint(x: 14, y: (height - ceil(labelSize.height)) / 2))
-        view.addSubview(renderedLabel)
+    // Wraps long messages so an error never stretches the menu. item.title stays unset:
+    // AppKit widens the menu to fit it even when the item shows a view.
+    private func setInfoTitle(_ title: String, on item: NSMenuItem) {
+        let width = menuRowWidth - menuRowInset - 16
+        let label = NSTextField(wrappingLabelWithString: title)
+        label.font = NSFont.menuFont(ofSize: 0)
+        label.isSelectable = false
+        let height = ceil(label.sizeThatFits(NSSize(width: width, height: .greatestFiniteMagnitude)).height)
+        label.frame = NSRect(x: menuRowInset - 2, y: 4, width: width, height: height)
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: menuRowWidth, height: height + 8))
+        view.addSubview(label)
         item.view = view
     }
 
@@ -876,10 +883,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         menu.delegate = self
         menu.autoenablesItems = false
 
-        [titleItem, fiveHourItem, fiveHourResetItem, weeklyItem, weeklyResetItem, updatedItem, failureItem].forEach {
-            $0.isEnabled = false
-            setInfoTitle($0.title, on: $0)
-        }
+        failureItem.isEnabled = false
         failureItem.isHidden = true
 
         let refreshItem = NSMenuItem(title: "Refresh", action: #selector(refreshFromMenu), keyEquivalent: "r")
@@ -896,42 +900,21 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         loginSettingsItem.isHidden = true
 
         loginNoticeItem.isEnabled = false
-        setInfoTitle(loginNoticeItem.title, on: loginNoticeItem)
         loginNoticeItem.isHidden = true
 
         let quitItem = NSMenuItem(title: "Quit Codex Remaining", action: #selector(quit), keyEquivalent: "q")
         quitItem.target = self
         quitItem.isEnabled = true
 
-        menu.addItem(titleItem)
-        menu.addItem(.separator())
-        menu.addItem(fiveHourItem)
-        menu.addItem(fiveHourResetItem)
-        menu.addItem(.separator())
-        menu.addItem(weeklyItem)
-        menu.addItem(weeklyResetItem)
-        menu.addItem(.separator())
-        menu.addItem(updatedItem)
-        menu.addItem(failureItem)
-        menu.addItem(.separator())
-        agHeaderItem.isEnabled = false
-        setInfoTitle(agHeaderItem.title, on: agHeaderItem)
-        menu.addItem(agHeaderItem)
-        menu.addItem(agEndSeparator)
-        museHeaderItem.isEnabled = false
-        setInfoTitle(museHeaderItem.title, on: museHeaderItem)
         museConnectItem.action = #selector(connectMuse)
         museConnectItem.target = self
         museConnectItem.isEnabled = true
-        menu.addItem(museHeaderItem)
-        menu.addItem(museConnectItem)
-        menu.addItem(.separator())
+
+        menu.addItem(quotaEndSeparator)
         menu.addItem(refreshItem)
-        menu.addItem(.separator())
         menu.addItem(launchAtLoginItem)
         menu.addItem(loginSettingsItem)
         menu.addItem(loginNoticeItem)
-        menu.addItem(.separator())
         menu.addItem(quitItem)
     }
 
@@ -996,20 +979,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         }
     }
 
-    // Independent of the Codex refresh, so a slow or missing agy never delays Codex numbers.
     private func refreshAntigravity() {
-        guard !agRefreshInFlight else { return }
-        agRefreshInFlight = true
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            guard let self else { return }
-            let accounts = self.antigravity.fetch()
-            DispatchQueue.main.async {
-                self.agRefreshInFlight = false
-                // Keep the last good list if every source is briefly unavailable.
-                if !accounts.isEmpty || self.agAccounts.isEmpty { self.agAccounts = accounts }
-                self.updateDisplay()
-            }
-        }
+        // A handful of small local files, so this is read directly on the main thread.
+        let accounts = antigravity.fetch()
+        // Keep the last good list if the cache is briefly unavailable.
+        if !accounts.isEmpty { agAccounts = accounts }
+        updateDisplay()
     }
 
     private func refreshMuse(afterSignIn: Bool = false) {
@@ -1037,66 +1012,60 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         }
     }
 
-    private func updateMuseMenu() {
-        museRows.forEach { menu.removeItem($0) }
-        var rows: [String] = []
-        if let muse = museSnapshot {
-            if let weekly = muse.weekly {
-                rows.append("    Weekly  \(percentText(weekly)) left")
-                if let resetLabel = muse.weeklyResetLabel {
-                    rows.append("    \(resetLabel)")
-                } else if let resetsAt = weekly.resetsAt {
-                    let formatter = DateFormatter()
-                    formatter.setLocalizedDateFormatFromTemplate("MMMd")
-                    rows.append("    Resets \(formatter.string(from: resetsAt))")
-                }
-            } else {
-                rows.append("    Weekly  --")
-            }
-            if let extra = muse.additionalRemainingPercent {
-                let left = muse.additionalTokensLeft ?? ""
-                rows.append("    Additional \(extra)% left" + (left.isEmpty ? "" : " (\(left))"))
-            }
-            let source = muse.weeklyResetLabel == nil ? "File snapshot" : "Muse website"
-            rows.append("    \(source) · \(agAge(muse.updatedAt))")
-        } else {
-            rows.append("    Weekly  --")
-        }
-        if museLiveUnavailable { rows.append("    Muse live refresh unavailable") }
-        museConnectItem.isHidden = UserDefaults.standard.bool(forKey: museConnectedKey) && !museLiveUnavailable
-        let end = menu.index(of: museConnectItem)
-        museRows = rows.enumerated().map { offset, title in
-            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-            item.isEnabled = false
-            setInfoTitle(title, on: item, highlightRemaining: title.hasPrefix("    Weekly") || title.hasPrefix("    Additional"))
-            menu.insertItem(item, at: end + offset)
-            return item
+    private func rebuildQuotaItems() {
+        quotaItems.forEach { menu.removeItem($0) }
+        quotaItems = codexItems() + [.separator()] + antigravityItems() + [.separator()] + museItems()
+        for (index, item) in quotaItems.enumerated() {
+            menu.insertItem(item, at: index)
         }
     }
 
-    private func updateAntigravityMenu() {
-        agRows.forEach { menu.removeItem($0) }
-        var rows: [String] = []
+    private func viewItem(_ view: NSView) -> NSMenuItem {
+        let item = NSMenuItem()
+        item.isEnabled = false
+        item.view = view
+        return item
+    }
+
+    private func codexItems() -> [NSMenuItem] {
+        let rows = [("5-hour", snapshot?.fiveHour), ("Weekly", snapshot?.weekly)].map { label, window in
+            viewItem(QuotaRowView(label, percent: window?.remainingPercent, detail: countdown(window?.resetsAt)))
+        }
+        return [viewItem(SectionHeaderView("Codex", status: agAge(lastSuccessfulUpdate)))] + rows + [failureItem]
+    }
+
+    private func antigravityItems() -> [NSMenuItem] {
+        // One shared age for the section: the oldest, so it never looks fresher than it is.
+        let oldest = agAccounts.compactMap(\.updatedAt).min()
         let ordered = agAccounts.sorted { (agRank($0), $0.email) < (agRank($1), $1.email) }
-        for account in ordered {
-            let marks = (account.isDesktop ? "🖥 " : "") + (account.isCLI ? "⌨ " : "")
-            rows.append("\(marks)\(account.email)")
-            let gemini = percentText(account.buckets[agBucketGemini])
-            rows.append("    Gemini \(gemini) · \(agAge(account.updatedAt))")
+        let rows = ordered.map { account in
+            let gemini = account.buckets[agBucketGemini]
+            let symbols = (account.isDesktop ? ["desktopcomputer"] : []) + (account.isCLI ? ["terminal"] : [])
+            return viewItem(QuotaRowView(account.email, percent: gemini?.remainingPercent, detail: countdown(gemini?.resetsAt),
+                                         symbols: symbols, toolTip: "\(account.email) · \(agAge(account.updatedAt))"))
         }
-        if ordered.isEmpty {
-            rows.append("    No Antigravity data")
-        } else {
-            rows.append("    🖥 Desktop  ⌨ CLI / Antigravity Tools current")
+        return [viewItem(SectionHeaderView("Antigravity · Gemini weekly", status: agAge(oldest)))] + rows
+    }
+
+    private func museItems() -> [NSMenuItem] {
+        let weekly = museSnapshot?.weekly
+        var status = agAge(museSnapshot?.updatedAt)
+        if museLiveUnavailable {
+            status = "refresh failed · \(status)"
+        } else if museSnapshot != nil, museSnapshot?.weeklyResetText == nil {
+            status = "file snapshot · \(status)"
         }
-        let end = menu.index(of: agEndSeparator)
-        agRows = rows.enumerated().map { offset, title in
-            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-            item.isEnabled = false
-            setInfoTitle(title, on: item, highlightRemaining: title.hasPrefix("    Gemini "))
-            menu.insertItem(item, at: end + offset)
-            return item
+        var items = [
+            viewItem(SectionHeaderView("Muse", status: status, isWarning: museLiveUnavailable)),
+            viewItem(QuotaRowView("Weekly", percent: weekly?.remainingPercent, detail: museSnapshot?.weeklyResetText ?? countdown(weekly?.resetsAt)))
+        ]
+        if let extra = museSnapshot?.additionalRemainingPercent {
+            items.append(viewItem(QuotaRowView("Additional", percent: extra, detail: museSnapshot?.additionalTokensLeft.map { "\($0) left" })))
         }
+        if museLiveUnavailable || !UserDefaults.standard.bool(forKey: museConnectedKey) {
+            items.append(museConnectItem)
+        }
+        return items
     }
 
     private func applySuccess(_ newSnapshot: UsageSnapshot) {
@@ -1115,48 +1084,34 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     }
 
     private func updateDisplay() {
-        let fiveHour = snapshot?.fiveHour
-        let weekly = snapshot?.weekly
+        updateStatusTitle()
+        if menuIsOpen { rebuildQuotaItems() }
+    }
 
-        var title = "⚡ 5h \(percentText(fiveHour)) (\(resetCountdown(fiveHour?.resetsAt)))  W \(percentText(weekly))"
+    private func updateStatusTitle() {
+        let font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+        let title = NSMutableAttributedString(string: "⚡", attributes: [.font: font])
+        func append(_ text: String, _ color: NSColor) {
+            title.append(NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color]))
+        }
+        func append(_ label: String, _ window: UsageWindow?) {
+            append(" \(label) ", .secondaryLabelColor)
+            append(window == nil ? "–" : percentText(window), .labelColor)
+        }
+
+        append("5h", snapshot?.fiveHour)
+        if let reset = countdown(snapshot?.fiveHour?.resetsAt) {
+            append(" " + reset.replacingOccurrences(of: " ", with: ""), .secondaryLabelColor)
+        }
+        append(" W", snapshot?.weekly)
         // The bar shows the account the Antigravity desktop app last signed in with, else the CLI's.
         if let main = agAccounts.first(where: { $0.isDesktop }) ?? agAccounts.first(where: { $0.isCLI }) {
-            title += "  │  AG \(percentText(main.buckets[agBucketGemini]))"
+            append("  AG", main.buckets[agBucketGemini])
         }
         if let museWeekly = museSnapshot?.weekly {
-            title += "  │  M \(percentText(museWeekly))"
+            append("  M", museWeekly)
         }
-        if let button = statusItem.button {
-            let font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
-            button.attributedTitle = highlightedRemainingTitle(title.replacingOccurrences(of: "--", with: "–"), base: [.font: font])
-        }
-        updateAntigravityMenu()
-        updateMuseMenu()
-
-        if let fiveHour {
-            setInfoTitle("5h      \(progressBar(remainingPercent: fiveHour.remainingPercent)) \(fiveHour.remainingPercent)%", on: fiveHourItem, highlightRemaining: true)
-            setInfoTitle("        \(resetCountdown(fiveHour.resetsAt))", on: fiveHourResetItem)
-        } else {
-            setInfoTitle("5h      --", on: fiveHourItem)
-            setInfoTitle("        reset unavailable", on: fiveHourResetItem)
-        }
-
-        if let weekly {
-            setInfoTitle("Weekly  \(progressBar(remainingPercent: weekly.remainingPercent)) \(weekly.remainingPercent)%", on: weeklyItem, highlightRemaining: true)
-            setInfoTitle("        \(resetCountdown(weekly.resetsAt))", on: weeklyResetItem)
-        } else {
-            setInfoTitle("Weekly  --", on: weeklyItem)
-            setInfoTitle("        reset unavailable", on: weeklyResetItem)
-        }
-
-        if let lastSuccessfulUpdate {
-            let formatter = DateFormatter()
-            formatter.dateStyle = .none
-            formatter.timeStyle = .medium
-            setInfoTitle("Last updated \(formatter.string(from: lastSuccessfulUpdate))", on: updatedItem)
-        } else {
-            setInfoTitle("Last updated --", on: updatedItem)
-        }
+        statusItem.button?.attributedTitle = title
     }
 }
 
@@ -1196,15 +1151,15 @@ private func runSelfTests() -> Int32 {
         try require(missingSnapshot.fiveHour == nil, "unknown duration must not be treated as 5h")
         try require(missingSnapshot.weekly == nil, "missing weekly window must stay unavailable")
 
-        try require(progressBar(remainingPercent: 50) == "██████████░░░░░░░░░░", "50% bar should contain 10 filled cells")
-        try require(progressBar(remainingPercent: 100).count == 20, "progress bar must always contain 20 cells")
+        let start = Date(timeIntervalSince1970: 0)
+        try require(countdown(Date(timeIntervalSince1970: 7_560), now: start) == "2h 06m", "under a day shows hours and minutes")
+        try require(countdown(Date(timeIntervalSince1970: 273_600), now: start) == "3d 4h", "over a day shows days and hours")
+        try require(countdown(start, now: start) == nil && countdown(nil) == nil, "a past or unknown reset must not show a countdown")
 
-        let usage = "Gemini Models\tWeekly Limit Remaining\t77%\t2026-12-04T15:12:00Z\n"
-            + "Claude and GPT models\tWeekly Limit Remaining\t48%\t2026-12-04T17:02:19Z\n"
-            + "unrelated text line\n"
-        let live = parseAgyUsage(usage)
-        try require(live[agBucketGemini]?.remainingPercent == 77, "agy Gemini weekly should be 77%")
-        try require(live.count == 1, "only Gemini weekly agy lines should be parsed")
+        try require(quotaColor(remainingPercent: 26) == .systemGreen, "above 25% is green")
+        try require(quotaColor(remainingPercent: 25) == .systemOrange && quotaColor(remainingPercent: 11) == .systemOrange, "11-25% is orange")
+        try require(quotaColor(remainingPercent: 10) == .systemRed, "10% and below is red")
+
         try require(agDate("1970-01-01T00:00:00Z") == nil, "a 1970 reset means unused, not a date")
 
         let tools = #"{"quota":{"last_updated":1795798860,"quota_groups":[{"buckets":[{"bucket_id":"gemini-weekly","remaining_fraction":0.7662904,"reset_time":"2026-12-04T15:12:00Z"}]},{"buckets":[{"bucket_id":"extra","remaining_fraction":0.0},{"bucket_id":"clamped","remaining_fraction":1.2}]}]}}"#
@@ -1228,24 +1183,10 @@ private func runSelfTests() -> Int32 {
         let musePage = "Weekly limit resets on 9 Dec\n14% used\nAdditional tokens\n0% used (2B tokens left)"
         let museWebUsage = parseMuseWebUsage(musePage, updatedAt: Date(timeIntervalSince1970: 1_800_000_000))
         try require(museWebUsage?.weekly?.remainingPercent == 86, "Muse website's used percent must be converted to remaining quota")
-        try require(museWebUsage?.weeklyResetLabel == "Weekly limit resets on 9 Dec", "Show the website's reset date")
+        try require(museWebUsage?.weeklyResetText == "9 Dec", "Show the website's reset date")
         try require(museWebUsage?.additionalRemainingPercent == 100 && museWebUsage?.additionalTokensLeft == "2B", "Use the website's additional balance")
         try require(parseMuseWebUsage("Log in or create an account") == nil, "A signed-out page must not replace the last successful snapshot")
         try require(parseMuseWebUsage("Weekly limit resets on 9 Dec\n0% used")?.additionalRemainingPercent == nil, "Missing additional tokens are unavailable")
-
-        let colored = highlightedRemainingTitle("5h 0% (–) W 100%  │  AG 1%  │  M 93%")
-        let sample = colored.string as NSString
-        for value in ["100%", "1%", "93%"] {
-            let r = sample.range(of: value)
-            try require(colored.attribute(.foregroundColor, at: r.location, effectiveRange: nil) as? NSColor == .systemGreen, "Positive remaining percent must be green")
-        }
-        for value in ["0%", "–", "5h"] {
-            let r = sample.range(of: value)
-            try require(colored.attribute(.foregroundColor, at: r.location, effectiveRange: nil) == nil, "Zero, unavailable and labels must retain default color")
-        }
-
-        let separator = sample.range(of: "│")
-        try require(colored.attribute(.foregroundColor, at: separator.location, effectiveRange: nil) as? NSColor == .secondaryLabelColor, "Service separator must use muted color")
 
         let staleCertEnv = sanitizedChildEnvironment(
             ["SSL_CERT_FILE": "/missing/cert.pem", "CODEX_CA_CERTIFICATE": "/valid/cert.pem", "HTTPS_PROXY": "http://127.0.0.1:7890"],

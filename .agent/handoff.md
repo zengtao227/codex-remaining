@@ -8,12 +8,12 @@
 - 2026-09-16：版本号双写已修复，`main.swift` 从 `CFBundleShortVersionString` 读取 app-server `clientInfo.version`（commit `51cdd0e`）。
 
 ## Current State
-- 试点分支未合并 main。日志在 `.agent/lean-review/log.jsonl`（gitignore，不入库）。
-- 代码规模：`Sources/CodexRemaining/main.swift` 638 行 + 3 个脚本 140 行。整体不臃肿。
+- 2026-12-22：菜单改为统一行视图，删除 `agy` 重复取数，Muse 登录失效时立即报失败。版本号未改，未发 release。
+- 试点已通过 PR #1 合并 main，去留待 owner 决定。日志在 `.agent/lean-review/log.jsonl`（gitignore，不入库）。
 
 ## Next Steps（按优先级）
 1. **legacy `rateLimits` 兼容路径**（判据4，**待核实，先别删**）：`main.swift:33` 的 `rateLimits` 与 `rateLimitsByLimitId` 并存，`:90-93` 优先取后者。要删必须先确认**支持的 codex-cli 最低版本**——本机 0.147.0 走新字段，不代表所有用户。没有这个结论前保留。
-2. **`updateDisplay()` 5h/weekly 两块重复**（判据2）：`main.swift:555-575` 结构相同。提取一个 `applyWindow(_:to:resetItem:)` 可省约 8 行。收益小，**判据6「无需简化」也是合法结论**——不急。
+2. **`~/.muse-usage.json` 回退**：owner 重新连接 Muse 且网页读取恢复后，再决定是否删除 `MuseReader` / `parseMuseUsage`。
 3. **陈旧本地分支**（范围外，只报告）：`signed-notarized-distribution`（本地+远端，已决定永久不合并）、`v0.2.0-distribution`、`archive/local-main-pre-consolidation-20260913`、`docs/install-experience`。删远端分支需要你拍板。
 
 ## Key Decisions

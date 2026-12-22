@@ -7,10 +7,10 @@
 A tiny native app that keeps Codex quota visible at a glance: a macOS menu-bar app and a Windows system-tray app.
 
 ```text
-⚡ 5h 84%  W 67%
+⚡ 5h 84% 2h06m  W 67%
 ```
 
-Click the menu-bar item for 20-cell remaining-quota bars, reset countdowns, last-update status, manual refresh, Launch at Login, and quit.
+Click the menu-bar item for remaining-quota bars, reset countdowns, last-update status, manual refresh, Launch at Login, and quit.
 
 ## Why
 
@@ -133,7 +133,7 @@ The child process is terminated after the response. No daemon, database, HTTP se
 
 A failed refresh keeps the last successful values in memory and shows the failure in the dropdown. Before the first successful read, unavailable values are shown as `--`.
 
-On macOS, **Refresh** also checks the active Antigravity CLI account and rereads the Antigravity Tools cache for other accounts. Their timestamps reflect the last update from Antigravity Tools.
+On macOS, **Refresh** also rereads the Antigravity Tools cache for every account. The section's age reflects the last update from Antigravity Tools.
 
 For personal Muse, choose **Connect Muse…**, sign in on Muse's website in the window that opens, then close the window. Once connected, both the timer and **Refresh** read the Muse Settings usage section. The menu shows the data source and age. Without a successful web reading, the app can display an existing `~/.muse-usage.json` snapshot.
 
@@ -197,7 +197,7 @@ Developer ID signing/notarization is intentionally deferred. Do not disable Gate
 Included in V0.3.0:
 
 - menu-bar remaining percentages for 5-hour and weekly windows
-- 20-cell detail bars and reset countdowns
+- detail bars and reset countdowns
 - 5-minute refresh and manual refresh
 - last-good values on transient failure
 - native Launch at Login control
