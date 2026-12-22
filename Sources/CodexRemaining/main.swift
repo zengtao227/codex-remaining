@@ -801,23 +801,18 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     // AppKit allows changing the menu's items here, but not in menuWillOpen.
     func menuNeedsUpdate(_ menu: NSMenu) {
         updateLaunchAtLoginMenu()
+        if Date().timeIntervalSince(lastAttempt ?? .distantPast) >= refreshInterval {
+            refresh()
+        }
         rebuildQuotaItems()
-    }
-
-    func menuDidClose(_ menu: NSMenu) {
-        menuIsOpen = false
     }
 
     func menuWillOpen(_ menu: NSMenu) {
         menuIsOpen = true
+    }
 
-        guard let lastAttempt else {
-            refresh()
-            return
-        }
-        if Date().timeIntervalSince(lastAttempt) >= refreshInterval {
-            refresh()
-        }
+    func menuDidClose(_ menu: NSMenu) {
+        menuIsOpen = false
     }
 
     @objc private func refreshFromMenu() {

@@ -13,7 +13,7 @@ Codex Remaining is a tiny native macOS menu-bar utility that shows remaining Cod
 - Identify windows by `windowDurationMins`: 300 = 5h; 10080 = weekly.
 - Display remaining quota: `clamp(100 - usedPercent, 0...100)`. Missing/null means unavailable (`--`), never zero.
 - Default refresh interval is 5 minutes.
-- Antigravity: read only the Antigravity Tools cache files; Muse: read only its own signed-in website through WebKit. Do not read their tokens or cookies. Background Muse loads stay on `muse.ai`; any sign-in redirect needs the visible Connect Muse window.
+- Antigravity: read quota only from the Antigravity Tools cache files, and only the account e-mail from the two files named in `CONTEXT.md`; Muse: read only its own signed-in website through WebKit. Do not read their tokens or cookies. Background Muse loads stay on `muse.ai`; any sign-in redirect needs the visible Connect Muse window.
 - Each refresh gets a short-lived app-server process. Do not add a daemon, persistent app-server connection, HTTP server, database, disk usage cache, Electron, Node service, or Accessibility dependency.
 - Keep last successful values in memory when a refresh fails.
 
