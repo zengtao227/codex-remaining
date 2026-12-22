@@ -1085,18 +1085,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
 
     private func updateStatusTitle() {
         let font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
-        let title = NSMutableAttributedString(string: "⚡", attributes: [.font: font])
-        func append(_ text: String, _ color: NSColor) {
-            title.append(NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color]))
-        }
+        var title = "⚡"
         func append(_ label: String, _ window: UsageWindow?) {
-            append(" \(label) ", .secondaryLabelColor)
-            append(window == nil ? "–" : percentText(window), .labelColor)
+            title += " \(label) " + (window == nil ? "–" : percentText(window))
         }
 
         append("5h", snapshot?.fiveHour)
         if let reset = countdown(snapshot?.fiveHour?.resetsAt) {
-            append(" " + reset.replacingOccurrences(of: " ", with: ""), .secondaryLabelColor)
+            title += " " + reset.replacingOccurrences(of: " ", with: "")
         }
         append(" W", snapshot?.weekly)
         // The bar shows the account the Antigravity desktop app last signed in with, else the CLI's.
@@ -1106,7 +1102,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         if let museWeekly = museSnapshot?.weekly {
             append("  M", museWeekly)
         }
-        statusItem.button?.attributedTitle = title
+        // One full-contrast colour: secondary grey is unreadable on the translucent menu bar.
+        statusItem.button?.attributedTitle = NSAttributedString(string: title, attributes: [.font: font, .foregroundColor: NSColor.labelColor])
     }
 }
 
