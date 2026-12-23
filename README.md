@@ -135,7 +135,7 @@ A failed refresh keeps the last successful values in memory and shows the failur
 
 On macOS, **Refresh** also rereads the Antigravity Tools cache for every account. The section's age reflects the last update from Antigravity Tools.
 
-For personal Muse, choose **Connect Muse…**, sign in on Muse's website in the window that opens, then close the window. Once connected, both the timer and **Refresh** read the Muse Settings usage section. The menu shows the data source and age. Muse's page gives only the reset date; to see a countdown, save one known past reset time with `defaults write dev.zengtao.codex-remaining museResetAnchor -date "YYYY-MM-DD HH:MM:SS +0000"` (UTC) and refresh. Without a successful web reading, the app can display an existing `~/.muse-usage.json` snapshot.
+For personal Muse, choose **Connect Muse…**, sign in on Muse's website in the window that opens, then close the window. Once connected, both the timer and **Refresh** read the Muse Settings usage section. The menu shows the age of the data. Muse's page gives only the reset date; to see a countdown, save one known past reset time with `defaults write dev.zengtao.codex-remaining museResetAnchor -date "YYYY-MM-DD HH:MM:SS +0000"` (UTC) and refresh.
 
 The 5-minute default reduces repeated short-lived app-server launches and related network activity. V1 host acceptance measured one short-lived app-server child per refresh at roughly one second end-to-end on one Apple Silicon Mac, 0.0% app idle CPU between refreshes, brief low-single-digit CPU during refresh, 40–55 MB RSS, and no leaked/zombie child processes during the observation window. This is one measured host, not a guarantee for every machine or future Codex CLI version.
 

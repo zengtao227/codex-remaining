@@ -11,8 +11,7 @@
 
 ## Next Steps（按优先级）
 1. **legacy `rateLimits` 兼容路径**（判据4，**待核实，先别删**）：`main.swift:33` 的 `rateLimits` 与 `rateLimitsByLimitId` 并存，`:90-93` 优先取后者。要删必须先确认**支持的 codex-cli 最低版本**——本机 0.147.0 走新字段，不代表所有用户。没有这个结论前保留。
-2. **`~/.muse-usage.json` 回退**：2026-12-23 实测 Muse 网页读取已恢复，前置条件满足；文件停在 12 月 2 日，建议删除 `MuseReader` / `parseMuseUsage`，待 owner 决定。
-3. **陈旧本地分支**（范围外，只报告）：`signed-notarized-distribution`（本地+远端，已决定永久不合并）、`v0.2.0-distribution`、`archive/local-main-pre-consolidation-20260913`、`docs/install-experience`。删远端分支需要你拍板。
+2. **陈旧本地分支**（范围外，只报告）：`signed-notarized-distribution`（本地+远端，已决定永久不合并）、`v0.2.0-distribution`、`archive/local-main-pre-consolidation-20260913`、`docs/install-experience`。删远端分支需要你拍板。
 
 ## Key Decisions
 - `build-app.sh:95-97` 的 ad-hoc `codesign` **不是**公证残留，是当前发布流程的一部分，保留。

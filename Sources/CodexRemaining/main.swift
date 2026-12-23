@@ -563,41 +563,11 @@ private func agAge(_ date: Date?, now: Date = Date()) -> String {
 // MARK: - Muse
 
 private struct MuseSnapshot: Equatable {
-    let weekly: UsageWindow?
+    let weekly: UsageWindow
+    let weeklyResetText: String
     let additionalRemainingPercent: Int?
     let additionalTokensLeft: String?
-    let updatedAt: Date?
-    var weeklyResetText: String? = nil
-}
-
-private func parseMuseUsage(_ data: Data) -> MuseSnapshot? {
-    guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
-    let formatter = ISO8601DateFormatter()
-    let weeklyUsed = (root["weekly_used_percent"] as? NSNumber)?.doubleValue
-    let reportedRemaining = (root["weekly_remaining_percent"] as? NSNumber)?.intValue
-    let weeklyRemaining = weeklyUsed.map(clampRemaining(from:)) ?? reportedRemaining
-    let resetsAt = (root["weekly_resets_at"] as? String).flatMap { formatter.date(from: $0) }
-    let weekly: UsageWindow? = weeklyRemaining.map {
-        UsageWindow(remainingPercent: max(0, min(100, $0)), resetsAt: resetsAt)
-    }
-    let additionalRemaining = (root["additional_remaining_percent"] as? NSNumber)?.intValue
-    let additionalLeft = root["additional_tokens_left"] as? String
-    let updatedAt = (root["updated_at"] as? String).flatMap { formatter.date(from: $0) }
-    return MuseSnapshot(weekly: weekly, additionalRemainingPercent: additionalRemaining, additionalTokensLeft: additionalLeft, updatedAt: updatedAt)
-}
-
-private final class MuseReader {
-    private let file = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".muse-usage.json")
-    func fetch() -> MuseSnapshot? {
-        guard let data = try? Data(contentsOf: file) else { return nil }
-        var snapshot = parseMuseUsage(data)
-        if snapshot?.updatedAt == nil,
-           let attrs = try? FileManager.default.attributesOfItem(atPath: file.path),
-           let mtime = attrs[.modificationDate] as? Date {
-            snapshot = snapshot.map { MuseSnapshot(weekly: $0.weekly, additionalRemainingPercent: $0.additionalRemainingPercent, additionalTokensLeft: $0.additionalTokensLeft, updatedAt: mtime) }
-        }
-        return snapshot
-    }
+    let updatedAt: Date
 }
 
 private let museResetAnchorKey = "museResetAnchor"
@@ -623,10 +593,10 @@ private func parseMuseWebUsage(_ text: String, updatedAt: Date = Date(), resetAn
     let resetsAt = museWeeklyReset(on: String(weekly.1), anchor: resetAnchor, now: updatedAt)
     return MuseSnapshot(
         weekly: UsageWindow(remainingPercent: clampRemaining(from: used), resetsAt: resetsAt),
+        weeklyResetText: String(weekly.1),
         additionalRemainingPercent: additionalUsed.map(clampRemaining(from:)),
         additionalTokensLeft: additional?.2.map(String.init),
-        updatedAt: updatedAt,
-        weeklyResetText: String(weekly.1)
+        updatedAt: updatedAt
     )
 }
 
@@ -784,7 +754,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     private let loginNoticeItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let antigravity = AntigravityReader()
     private var agAccounts: [AGAccount] = []
-    private let museReader = MuseReader()
     @MainActor private lazy var museWebReader = MuseWebReader()
     private let museConnectItem = NSMenuItem(title: "Connect Muse…", action: nil, keyEquivalent: "")
     private let museConnectedKey = "museWebConnected"
@@ -1000,27 +969,19 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     }
 
     private func refreshMuse(afterSignIn: Bool = false) {
-        guard !museRefreshInFlight else { return }
+        guard !museRefreshInFlight,
+              afterSignIn || UserDefaults.standard.bool(forKey: museConnectedKey) else { return }
         museRefreshInFlight = true
-        DispatchQueue.global(qos: .utility).async { [weak self] in
+        Task { @MainActor [weak self] in
             guard let self else { return }
-            let cached = self.museReader.fetch()
-            Task { @MainActor in
-                defer { self.museRefreshInFlight = false }
-                if let cached, cached.weekly != nil || cached.additionalRemainingPercent != nil,
-                   (cached.updatedAt ?? .distantPast) >= (self.museSnapshot?.updatedAt ?? .distantPast) {
-                    self.museSnapshot = cached
-                }
-                self.updateDisplay()
-                guard afterSignIn || UserDefaults.standard.bool(forKey: self.museConnectedKey) else { return }
-                let live = await self.museWebReader.fetch()
-                self.museLiveUnavailable = live == nil
-                if let live {
-                    self.museSnapshot = live
-                    UserDefaults.standard.set(true, forKey: self.museConnectedKey)
-                }
-                self.updateDisplay()
+            defer { self.museRefreshInFlight = false }
+            let live = await self.museWebReader.fetch()
+            self.museLiveUnavailable = live == nil
+            if let live {
+                self.museSnapshot = live
+                UserDefaults.standard.set(true, forKey: self.museConnectedKey)
             }
+            self.updateDisplay()
         }
     }
 
@@ -1064,8 +1025,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         var status = agAge(museSnapshot?.updatedAt)
         if museLiveUnavailable {
             status = "refresh failed · \(status)"
-        } else if museSnapshot != nil, museSnapshot?.weeklyResetText == nil {
-            status = "file snapshot · \(status)"
         }
         var items = [
             viewItem(SectionHeaderView("Muse", status: status, isWarning: museLiveUnavailable)),
@@ -1179,22 +1138,12 @@ private func runSelfTests() -> Int32 {
         try require(cached.updatedAt == Date(timeIntervalSince1970: 1_795_798_860), "seconds timestamp kept as seconds")
         try require(parseToolsQuota(Data("{}".utf8)).buckets.isEmpty, "a file without quota yields no data")
 
-        let museJSON = #"{"weekly_used_percent":7,"weekly_resets_at":"2026-12-09T17:24:00Z","additional_remaining_percent":100,"additional_tokens_left":"1B","updated_at":"2026-12-02T18:41:00Z"}"#
-        let muse = parseMuseUsage(Data(museJSON.utf8))
-        try require(muse?.weekly?.remainingPercent == 93, "Muse weekly should have 93% remaining after using 7%")
-        try require(percentText(muse?.weekly) == "93%", "Muse display must use remaining, not used percent")
-        try require(muse?.weekly?.resetsAt == Date(timeIntervalSince1970: 1_796_837_040), "Muse weekly reset should be Dec 9 17:24 UTC")
-        try require(muse?.additionalRemainingPercent == 100, "Muse additional remaining should be 100%")
-        try require(muse?.additionalTokensLeft == "1B", "Muse additional balance should show 1B")
-        try require(parseMuseUsage(Data(#"{"weekly_remaining_percent":93}"#.utf8))?.weekly?.remainingPercent == 93, "Muse should accept remaining-only files")
-        try require(parseMuseUsage(Data("{}".utf8))?.weekly == nil, "an empty Muse file yields no weekly window")
-
         let musePage = "Weekly limit resets on 9 Dec\n14% used\nAdditional tokens\n0% used (2B tokens left)"
         let museWebUsage = parseMuseWebUsage(musePage, updatedAt: Date(timeIntervalSince1970: 1_800_000_000))
-        try require(museWebUsage?.weekly?.remainingPercent == 86, "Muse website's used percent must be converted to remaining quota")
+        try require(museWebUsage?.weekly.remainingPercent == 86, "Muse website's used percent must be converted to remaining quota")
         try require(museWebUsage?.weeklyResetText == "9 Dec", "Show the website's reset date")
         try require(museWebUsage?.additionalRemainingPercent == 100 && museWebUsage?.additionalTokensLeft == "2B", "Use the website's additional balance")
-        try require(museWebUsage?.weekly?.resetsAt == nil, "Without a known reset time, Muse shows only the date")
+        try require(museWebUsage?.weekly.resetsAt == nil, "Without a known reset time, Muse shows only the date")
         var zurich = Calendar(identifier: .gregorian)
         zurich.timeZone = TimeZone(identifier: "Europe/Zurich")!
         let utc = ISO8601DateFormatter()

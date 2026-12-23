@@ -184,7 +184,6 @@ The menu also shows Google Antigravity quota (Gemini weekly only; Claude/GPT poo
 - Read from the Usage section of `https://muse.ai/` in an invisible WebKit page that uses this app's own website session; the user signs in once through **Connect Muse…**.
 - The page shows only the reset date. The optional `museResetAnchor` preference (one known past reset) supplies the time: it repeats weekly at the same local time and is used only while it matches the page's date; otherwise the date alone is shown.
 - When the session ends, `muse.ai` redirects to `auth.muse.ai` and then Facebook (observed 2026-12-22). Background loads stop at that redirect and the menu shows `refresh failed` plus **Connect Muse…**.
-- `~/.muse-usage.json` is a fallback until a web reading succeeds. No writer for it is known on the owner's Mac; it is a candidate for removal.
 
 ## Menu layout (2026-12-22)
 
