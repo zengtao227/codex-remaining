@@ -7,6 +7,7 @@
 ## Current State
 - 2026-12-22：菜单改为统一行视图，删除 `agy` 重复取数，Muse 登录失效时立即报失败。版本号未改，未发 release。
 - 2026-12-23：owner 决定删除 lean-review 试点（脚本、测试、hook 配置、验收文档），与另一试点仓同步删除；历史见 git。
+- 2026-12-23：`c621752`、`ee52769` 的 GitHub macOS 检查因没分到 Mac 机器被取消，未执行；同样的两步（自测、universal 打包）在本机对 `c621752` 的干净克隆通过，`ee52769` 本机自测通过，Windows 检查通过。
 
 ## Next Steps（按优先级）
 1. **legacy `rateLimits` 兼容路径**（判据4，**待核实，先别删**）：`main.swift:33` 的 `rateLimits` 与 `rateLimitsByLimitId` 并存，`:90-93` 优先取后者。要删必须先确认**支持的 codex-cli 最低版本**——本机 0.147.0 走新字段，不代表所有用户。没有这个结论前保留。
