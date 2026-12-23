@@ -600,13 +600,29 @@ private final class MuseReader {
     }
 }
 
-private func parseMuseWebUsage(_ text: String, updatedAt: Date = Date()) -> MuseSnapshot? {
+private let museResetAnchorKey = "museResetAnchor"
+
+/// Muse's page shows only the reset date. The time comes from one known past reset, repeated weekly at the
+/// same local time, and is used only while it falls on the date the page shows.
+private func museWeeklyReset(on dateText: String, anchor: Date?, now: Date, calendar: Calendar = .current) -> Date? {
+    guard let anchor else { return nil }
+    let weeklyTime = calendar.dateComponents([.weekday, .hour, .minute], from: anchor)
+    guard let reset = calendar.nextDate(after: now, matching: weeklyTime, matchingPolicy: .nextTime) else { return nil }
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.timeZone = calendar.timeZone
+    formatter.dateFormat = "d MMM"
+    return dateText.hasPrefix(formatter.string(from: reset)) ? reset : nil
+}
+
+private func parseMuseWebUsage(_ text: String, updatedAt: Date = Date(), resetAnchor: Date? = nil) -> MuseSnapshot? {
     guard let weekly = text.firstMatch(of: #/^Weekly limit resets on ([^\r\n]+)\r?\n(\d{1,3})% used\b/#),
           let used = Double(weekly.2), (0...100).contains(used) else { return nil }
     let additional = text.firstMatch(of: #/\nAdditional tokens\n(\d{1,3})% used(?: \(([^)\r\n]+) tokens left\))?/#)
     let additionalUsed = additional.flatMap { Double($0.1) }.flatMap { (0...100).contains($0) ? $0 : nil }
+    let resetsAt = museWeeklyReset(on: String(weekly.1), anchor: resetAnchor, now: updatedAt)
     return MuseSnapshot(
-        weekly: UsageWindow(remainingPercent: clampRemaining(from: used), resetsAt: nil),
+        weekly: UsageWindow(remainingPercent: clampRemaining(from: used), resetsAt: resetsAt),
         additionalRemainingPercent: additionalUsed.map(clampRemaining(from:)),
         additionalTokensLeft: additional?.2.map(String.init),
         updatedAt: updatedAt,
@@ -697,7 +713,8 @@ private final class MuseWebReader: NSObject, WKNavigationDelegate, WKUIDelegate,
             let result = try? await view.evaluateJavaScript(Self.readUsage, in: nil, contentWorld: .defaultClient)
             guard let text = result as? String else { continue }
             if text.isEmpty { return nil } // The sign-in screen is visible.
-            if let snapshot = parseMuseWebUsage(text) { return snapshot }
+            let anchor = UserDefaults.standard.object(forKey: museResetAnchorKey) as? Date
+            if let snapshot = parseMuseWebUsage(text, resetAnchor: anchor) { return snapshot }
         }
         return nil
     }
@@ -1052,7 +1069,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         }
         var items = [
             viewItem(SectionHeaderView("Muse", status: status, isWarning: museLiveUnavailable)),
-            viewItem(QuotaRowView("Weekly", percent: weekly?.remainingPercent, detail: museSnapshot?.weeklyResetText ?? countdown(weekly?.resetsAt)))
+            viewItem(QuotaRowView("Weekly", percent: weekly?.remainingPercent, detail: countdown(weekly?.resetsAt) ?? museSnapshot?.weeklyResetText))
         ]
         if let extra = museSnapshot?.additionalRemainingPercent {
             items.append(viewItem(QuotaRowView("Additional", percent: extra, detail: museSnapshot?.additionalTokensLeft.map { "\($0) left" })))
@@ -1177,6 +1194,16 @@ private func runSelfTests() -> Int32 {
         try require(museWebUsage?.weekly?.remainingPercent == 86, "Muse website's used percent must be converted to remaining quota")
         try require(museWebUsage?.weeklyResetText == "9 Dec", "Show the website's reset date")
         try require(museWebUsage?.additionalRemainingPercent == 100 && museWebUsage?.additionalTokensLeft == "2B", "Use the website's additional balance")
+        try require(museWebUsage?.weekly?.resetsAt == nil, "Without a known reset time, Muse shows only the date")
+        var zurich = Calendar(identifier: .gregorian)
+        zurich.timeZone = TimeZone(identifier: "Europe/Zurich")!
+        let utc = ISO8601DateFormatter()
+        let anchor = utc.date(from: "2026-12-16T17:28:00Z")
+        let winter = utc.date(from: "2026-12-23T16:06:00Z")!
+        let summer = utc.date(from: "2027-03-29T10:00:00Z")!
+        try require(museWeeklyReset(on: "23 Dec", anchor: anchor, now: winter, calendar: zurich) == utc.date(from: "2026-12-23T17:28:00Z"), "Muse reset repeats weekly from the anchor")
+        try require(museWeeklyReset(on: "31 Mar", anchor: anchor, now: summer, calendar: zurich) == utc.date(from: "2027-03-31T16:28:00Z"), "Muse reset keeps its local time across daylight saving")
+        try require(museWeeklyReset(on: "24 Dec", anchor: anchor, now: winter, calendar: zurich) == nil, "A reset time that disagrees with the page's date must not be shown")
         try require(parseMuseWebUsage("Log in or create an account") == nil, "A signed-out page must not replace the last successful snapshot")
         try require(parseMuseWebUsage("Weekly limit resets on 9 Dec\n0% used")?.additionalRemainingPercent == nil, "Missing additional tokens are unavailable")
 
